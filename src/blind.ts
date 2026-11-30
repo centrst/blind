@@ -214,12 +214,36 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const known: KnownValue[] = [...given, ...carried];
   const ctx: DetectContext = { dateOrder, isAllowedHost, known };
 
-  const detectors = [...builtinDetectors, knownDetector(given), carriedDetector(carried), ...(opts.detectors ?? []).map(callerDetector)];
+  const detectors = [...builtinDetectors, knownDetector(given), carriedDetector(carried)];
+  const custom = (opts.detectors ?? []).map(callerDetector);
   // Detection reads a same-length fold of each text, so look-alike letters and
   // full-width forms are seen as the plain characters they imitate.
   const folded = texts.map(foldLookalikes);
   const reading = folded.map(detectionText);
-  const found = guard('blind', 'detecting values', () => findSpans(reading.map((item) => item.text), ctx, detectors, given));
+  const callerSpans = custom.length ? (index: number): Span[] => {
+    const raw = folded[index]!;
+    const spans = custom.flatMap((detector) => detector.detect(raw, ctx));
+    const { start, end } = reading[index]!;
+    if (!start || !end) return spans;
+    // Prepared detectors still receive the same-length fold and use its offsets.
+    const boundary = (offsets: number[], target: number): number => {
+      let low = 0;
+      let high = offsets.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (offsets[middle]! < target) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    return spans.filter((span) => span.start >= 0 && span.end <= raw.length && span.start < span.end).map((span) => {
+      const range = { start: boundary(end, span.start + 1), end: boundary(start, span.end) };
+      if (span.kind !== 'amount' || !span.meta) return { ...span, ...range };
+      const amount = span.meta as AmountOcc;
+      return { ...span, ...range, meta: { ...amount, ...range, fullStart: boundary(end, amount.fullStart + 1), fullEnd: boundary(start, amount.fullEnd) } };
+    });
+  } : undefined;
+  const found = guard('blind', 'detecting values', () => findSpans(reading.map((item) => item.text), ctx, detectors, given, callerSpans));
   const spansByText = found.map((spans, ti) => {
     const { text, start, end } = reading[ti]!;
     const joined = mode === 'placeholder' ? joinNames(spans, text) : spans;

@@ -1551,9 +1551,9 @@ function foundHere(spans: Span[], length: number): Span[] {
  * the ones carried from earlier turns: only a listed full name has its
  * two-letter parts found in lower case.
  */
-export function findSpans(texts: string[], ctx: DetectContext, detectors: Detector[], listed: KnownValue[] = ctx.known ?? []): Span[][] {
-  const detected = privateHosts(texts, texts.map((t) => {
-    const raw = detectors.flatMap((d) => d.detect(t, ctx)).filter((s) => {
+export function findSpans(texts: string[], ctx: DetectContext, detectors: Detector[], listed: KnownValue[] = ctx.known ?? [], callerSpans?: (index: number) => Span[]): Span[][] {
+  const detected = privateHosts(texts, texts.map((t, index) => {
+    const raw = [...detectors.flatMap((d) => d.detect(t, ctx)), ...(callerSpans?.(index) ?? [])].filter((s) => {
       if ((s.kind === 'amount' || s.kind === 'date') && !s.meta) return false;
       return s.start >= 0 && s.end <= t.length;
     });
