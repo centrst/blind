@@ -19,11 +19,11 @@ const TOKEN_RE = /\p{L}[\p{L}\p{M}'’]*/gu;
 const AT_RE = new RegExp(N.AT_SRC, 'i');
 const EMAIL_IN_URL = /([A-Za-z0-9._+-]+)(@|%40)((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/;
 /**
- * An address inside a link, starting where a run of its local part's
- * characters starts, so a long run is read once, or right after an escape
- * (`mailto%3Aops%40...`), whose digits are never part of the address.
+ * An address inside a link with its escapes decoded (`mailto%3Adana%2Bteam%40...`
+ * reads `mailto:dana+team@...`), starting where a run of its local part's
+ * characters starts, so a long run is read once.
  */
-const EMAIL_IN_LINK = new RegExp(`(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9._+%-])(?<!%[0-9A-Fa-f]))${EMAIL_IN_URL.source}`, 'g');
+const EMAIL_IN_LINK = new RegExp(`(?<![A-Za-z0-9._+-])${EMAIL_IN_URL.source}`, 'g');
 /** A query or fragment field whose value is a secret as a whole: `token=`, `key=`, `secret=`, `code=`, `auth=`. */
 const SECRET_FIELD = /([?&#](?:token|key|secret|code|auth)=)([^&#]*)/giu;
 /**
@@ -747,28 +747,42 @@ export class Surrogates {
     });
   }
 
-  /** A stretch of a link with no secret field: addresses, held hosts, then its words. */
+  /**
+   * A stretch of a link with no secret field: held hosts and addresses, both
+   * read on the stretch with its escapes decoded and written back at the
+   * offsets they came from, then its words. A held host inside an address's
+   * local part (`quorvex%2Ees-ana.ruiz%40...`) comes first: the address starts
+   * after it. One in an address's host is the address's.
+   */
   private linkStretch(s: string, lang: Lang): string {
     if (!s) return s;
     type Piece = { start: number; end: number; rep: () => string };
+    const dec = decodeLink(s);
+    const text = dec.text;
+    const held = this.opts.heldHosts?.size ? (this.heldFinder ??= hostFinder(this.opts.heldHosts))(text) : [];
+    const span = (ds: number, de: number): [number, number] => [dec.start[ds] as number, dec.end[de - 1] as number];
     const pieces: Piece[] = [];
-    for (const m of s.matchAll(EMAIL_IN_LINK)) {
-      const [whole, local, sign, dom] = m as unknown as [string, string, string, string];
-      pieces.push({ start: m.index, end: m.index + whole.length, rep: () => this.address(local, sign, dom, lang) });
+    // Where addresses lie in the decoded stretch, as a count of covered characters before each place.
+    const covered = new Uint32Array(text.length + 1);
+    let h = 0;
+    for (const m of text.matchAll(EMAIL_IN_LINK)) {
+      const [whole, local, , dom] = m as unknown as [string, string, string, string];
+      const at = m.index + local.length;
+      // Hits come in order and so do addresses: skip the hits that end before this address.
+      while (h < held.length && (held[h] as [number, number])[1] <= m.index) h++;
+      let ds = m.index;
+      for (let k = h; k < held.length && (held[k] as [number, number])[0] < at; k++) ds = Math.max(ds, (held[k] as [number, number])[1]);
+      if (ds >= at || !/[A-Za-z0-9]/.test(text.slice(ds, at))) continue;
+      const de = m.index + whole.length;
+      covered.fill(1, ds + 1, de + 1);
+      const [start, end] = span(ds, de);
+      pieces.push({ start, end, rep: () => this.writtenAs(s.slice(start, end), this.address(text.slice(ds, at), '@', dom, lang)) });
     }
-    if (this.opts.heldHosts?.size) {
-      this.heldFinder ??= hostFinder(this.opts.heldHosts);
-      const dec = decodeLink(s);
-      // How many characters addresses cover before each place, so a hit is checked against them in constant time.
-      const covered = new Uint32Array(s.length + 1);
-      for (const p of pieces) for (let i = p.start; i < p.end; i++) covered[i + 1] = 1;
-      for (let i = 1; i <= s.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
-      for (const [ds, de] of this.heldFinder(dec.text)) {
-        const start = dec.start[ds] as number;
-        const end = dec.end[de - 1] as number;
-        if (covered[end] !== covered[start]) continue;
-        pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), dec.text.slice(ds, de), lang) });
-      }
+    for (let i = 1; i <= text.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
+    for (const [ds, de] of held) {
+      if (covered[de] !== covered[ds]) continue;
+      const [start, end] = span(ds, de);
+      pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), text.slice(ds, de), lang) });
     }
     pieces.sort((a, b) => a.start - b.start);
     let out = '';
@@ -778,6 +792,16 @@ export class Surrogates {
       at = p.end;
     }
     return out + this.linkWords(s.slice(at));
+  }
+
+  /** `fake` with each character `written` writes as an escape (`+` as `%2B`, `@` as `%40`) written the same way. */
+  private writtenAs(written: string, fake: string): string {
+    const escaped = new Map<string, string>();
+    for (const m of written.matchAll(/%[0-9A-Fa-f]{2}/g)) {
+      const ch = String.fromCharCode(parseInt(m[0].slice(1), 16));
+      if (!/[A-Za-z0-9]/.test(ch) && !escaped.has(ch)) escaped.set(ch, m[0]);
+    }
+    return escaped.size ? [...fake].map((c) => escaped.get(c) ?? c).join('') : fake;
   }
 
   /**
@@ -800,6 +824,13 @@ export class Surrogates {
    * the escape of its new character.
    */
   private linkWords(s: string): string {
+    // A run 0.6.0 scrambled with an escape's digits in it (`bank%2F71234` read `2F71234`) is scrambled still,
+    // the escape kept: what reaches the blind text is never more than 0.6.0 let through.
+    s = s.replace(/[A-Za-z0-9]{6,}/g, (tok, at: number) => {
+      const into = s[at - 1] === '%' ? 2 : s[at - 2] === '%' && /[0-9A-Fa-f]/.test(s[at - 1] ?? '') ? 1 : 0;
+      // A mapped name after the escape (`%20Mercer`) gets its fake below instead.
+      return into && this.scrambled(tok) && !this.tokenFake.has(nameKey(tok.slice(into))) ? tok.slice(0, into) + this.digitsLike(tok.slice(into), false) : tok;
+    });
     return s.replace(LINK_RUN, (run) => {
       if (!run.includes('%')) return run.replace(LINK_WORD, (w) => this.linkWord(w));
       const dec = decodeLink(run);
@@ -815,10 +846,15 @@ export class Surrogates {
     });
   }
 
-  /** One word of a link: scrambled when it holds a digit or looks like an opaque token, its fake when it is a mapped name. */
-  private linkWord(tok: string): string {
+  /** Whether a word of a link is scrambled: it holds a digit or looks like an opaque token. */
+  private scrambled(tok: string): boolean {
     const opaque = tok.length >= 20 && /[A-Z]/.test(tok) && /[a-z]/.test(tok) && (tok.match(/[a-z][A-Z]/g) ?? []).length >= 3;
-    if ((/\d/.test(tok) || opaque) && /^[A-Za-z0-9]+$/.test(tok)) return this.digitsLike(tok, false);
+    return (/\d/.test(tok) || opaque) && /^[A-Za-z0-9]+$/.test(tok);
+  }
+
+  /** One word of a link: scrambled (see `scrambled`), or its fake when it is a mapped name. */
+  private linkWord(tok: string): string {
+    if (this.scrambled(tok)) return this.digitsLike(tok, false);
     const mapped = this.tokenFake.get(nameKey(tok));
     return mapped ? adaptCase(tok, mapped) : tok;
   }

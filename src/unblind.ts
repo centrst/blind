@@ -130,8 +130,13 @@ function hostOf(p: Pair): string | undefined {
   return p.kind === 'domain' ? p.real : p.kind === 'email' ? emailHost(p.real) : p.kind === 'url' ? urlHost(p.real) : undefined;
 }
 
-/** A substitute host's label found alone in a text: where, what it gives back (null: stays and is listed), and the pair that holds it. */
-type LabelHit = [start: number, end: number, back: string | null, index: number];
+/**
+ * A substitute host's label found alone in a text: where, what it gives back
+ * (null: stays and is listed), the pair that holds it, and whether it is the
+ * spaced form (`Meadow Consulting`), which is only listed and gives way to
+ * every pair and label it touches.
+ */
+type LabelHit = [start: number, end: number, back: string | null, index: number, spaced: boolean];
 
 /** The labels blind drew for hosts in `pairs`, each with its real label (null when that is ambiguous) and the first pair that holds it. */
 function drawnLabels(pairs: readonly Pair[]): Map<string, { real: string | null; index: number }> {
@@ -179,14 +184,12 @@ function drawnLabels(pairs: readonly Pair[]): Map<string, { real: string | null;
 function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
   const labels = drawnLabels(pairs);
   if (labels.size === 0) return () => [];
-  const fakes = new Set(pairs.map((p) => p.fake.toLowerCase()));
   const forms = new Map<string, { fake: string; form: ((l: string) => string) | null }>();
   const shapes = [(l: string) => l, sentence, titleWords, (l: string) => l.toUpperCase()];
   for (const fake of labels.keys()) {
     for (const form of shapes) if (!forms.has(form(fake))) forms.set(form(fake), { fake, form });
-    // Each word capitalised with a space for the hyphen: listed, never given back, unless a pair's fake reads so.
-    const spaced = titleWords(fake).replaceAll('-', ' ');
-    if (!fakes.has(spaced.toLowerCase())) forms.set(spaced, { fake, form: null });
+    // Each word capitalised with a space for the hyphen: listed, never given back (see `candidates`).
+    forms.set(titleWords(fake).replaceAll('-', ' '), { fake, form: null });
   }
   const alts = [...forms.keys()].sort((a, b) => b.length - a.length).map((f) => esc(f).replaceAll('-', '[-\u2011]'));
   const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?:${alts.join('|')})(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}])`, 'gu');
@@ -196,7 +199,8 @@ function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
     const inLink = (start: number, end: number): boolean => {
       if (!covered) {
         covered = new Uint32Array(text.length + 1);
-        for (const [a, b] of linkRanges(text)) covered.fill(1, a + 1, b + 1);
+        // Read on the same-length fold blind reads, so a link written with a full-width dot (`other．example/`) is one.
+        for (const [a, b] of linkRanges(foldLookalikes(text))) covered.fill(1, a + 1, b + 1);
         for (let i = 1; i <= text.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
       }
       return covered[end] !== covered[start];
@@ -209,7 +213,7 @@ function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
       const { fake, form } = forms.get(m[0].replaceAll('\u2011', '-')) as { fake: string; form: ((l: string) => string) | null };
       const { real, index } = labels.get(fake) as { real: string | null; index: number };
       const hyphen = m[0].includes('\u2011') ? '\u2011' : '-';
-      out.push([start, end, real === null || form === null ? null : form(real).replaceAll('-', hyphen), index]);
+      out.push([start, end, real === null || form === null ? null : form(real).replaceAll('-', hyphen), index, form === null]);
     }
     return out;
   };
@@ -257,8 +261,20 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     if (prep.log.knows(text.slice(start, end))) continue;
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
-  for (const [start, end, real, index] of prep.findLabels(text)) {
+  const labels = prep.findLabels(text);
+  for (const [start, end, real, index, spaced] of labels) {
+    if (spaced) continue;
     out.push({ ...at(start, end), ...(real === null ? { what: 'invented' as const } : { what: 'label' as const, real, index }), kind: 'domain', priority: 102 });
+  }
+  // The spaced form is only listed: it never changes what comes back, so it is dropped wherever it touches a pair or a
+  // label (`Westerly Services` inside a company fake `Westerly Services Holdings Ltd`), and ranks below everything else.
+  if (labels.some((l) => l[4])) {
+    const covered = new Uint32Array(text.length + 1);
+    for (const c of out) covered.fill(1, c.start + 1, c.end + 1);
+    for (let i = 1; i <= text.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
+    for (const [start, end, , , spaced] of labels) {
+      if (spaced && covered[end] === covered[start]) out.push({ ...at(start, end), what: 'invented', kind: 'domain', priority: 1 });
+    }
   }
   const pairSpans = out.filter((c) => c.what === 'pair');
   if (prep.mode === 'placeholder') {

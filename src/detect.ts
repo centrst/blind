@@ -105,20 +105,27 @@ const ORG_WORD = new RegExp(
   'u',
 );
 
-/** A legal form ending a sender name written entirely in capitals: `LTD`, `PTE. LTD.` (#80). */
-const CAPITALS_LEGAL_END = /(?:,?[ \t]+(?:PTE\.?[ \t]+LTD\.?|LTD\.?|LLC|LLP|INC\.?|GMBH|PLC|CORP\.?|PTE\.?|LIMITED))$/u;
+/**
+ * A legal form ending a sender name written entirely in capitals: `LTD`,
+ * `PTE. LTD.` (#80). `LLC` and `PLC` are not here: `ORG_WORD` makes such a
+ * sender a company first. It starts only where a run of spaces or a comma starts,
+ * as `ORG_SUFFIX` does, so a name with a long run of spaces is read once.
+ */
+const CAPITALS_LEGAL_END = /(?<![\s,])(?:,[ \t]*|[ \t]+)(?:PTE\.?[ \t]+LTD\.?|LTD\.?|LLP|INC\.?|GMBH|CORP\.?|PTE\.?|LIMITED)$/u;
 
 /**
  * Where a person span over a sender name ends: before a legal form it ends in
  * when the name is written entirely in capitals (`"NORVALE KESTREL LTD"` is the
- * person `NORVALE KESTREL`), so the legal form never becomes a person word.
- * When the rest would be one letter or nothing (`"Q LTD"`) the name is kept whole.
+ * person `NORVALE KESTREL`), so the legal form never becomes a person word,
+ * and before the spaces after it (`"NORVALE LTD "`). When the rest would be
+ * one letter or nothing (`"Q LTD"`) the name is kept whole.
  */
 function personEnd(display: string, end: number): number {
-  if (display !== display.toUpperCase() || display === display.toLowerCase()) return end;
-  const m = CAPITALS_LEGAL_END.exec(display);
+  if (display !== display.toUpperCase()) return end;
+  const name = display.trimEnd();
+  const m = CAPITALS_LEGAL_END.exec(name);
   if (!m) return end;
-  const rest = display.slice(0, m.index).trim();
+  const rest = name.slice(0, m.index).trim();
   return [...rest.replace(/[^\p{L}]/gu, '')].length < 2 ? end : end - (display.length - m.index);
 }
 
