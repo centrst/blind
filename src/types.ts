@@ -229,8 +229,9 @@ export interface BlindResult {
   /** How many spans of each kind this call replaced, every occurrence counted. Earlier turns are not included. */
   replaced: Partial<Record<Kind, number>>;
   /**
-   * Pairs of the new mapping that share a fake with an earlier pair, as `unblind` reports them, and in
-   * `placeholder` mode pairs whose placeholder is also written as a literal in an input text. Empty when every value round trips.
+   * Pairs of the new mapping that share a fake with an earlier pair, as `unblind` reports them, in
+   * `placeholder` mode pairs whose placeholder is also written as a literal in an input text, and domain pairs
+   * whose host label an input text writes in a form `unblind` gives back. Empty when every value round trips.
    */
   collisions: Collision[];
 }

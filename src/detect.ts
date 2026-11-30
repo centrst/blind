@@ -7,7 +7,7 @@ import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, s
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
 import { literalPresence } from './literal-index.js';
 import { TextLanguage } from './language.js';
-import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, LEGAL, legalForm, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
+import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, legalEnding, legalForm, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
 import { BlindError, isBlindErrorKind, type BlindErrorKind } from './errors.js';
 
@@ -105,14 +105,18 @@ const ORG_WORD = new RegExp(
   'u',
 );
 
+/** Whether a sender name has a company word or a legal suffix (`Clínica Foxglove`, `Quorvex Ltd`). */
+const orgWords = (display: string): boolean => ORG_WORD.test(display) || UNCASED_ORG.test(display);
+
 /**
- * Whether a sender name is a company or team: it has a company word or legal
- * suffix, or its last word is a legal form in any letter case, so `QUORVEX
- * LTD` is a company as `Quorvex Ltd` is.
+ * Whether a sender name of two words or more ends in a legal form as a company
+ * writes it (see `legalEnding`), so `QUORVEX LTD` and `HARLOW PTE` are
+ * companies as `Quorvex Ltd` is.
  */
-function orgDisplay(display: string): boolean {
-  return ORG_WORD.test(display) || UNCASED_ORG.test(display) || legalForm(personTokens(display).at(-1) ?? '');
-}
+const legalDisplay = (display: string): boolean => {
+  const words = personTokens(display);
+  return words.length > 1 && legalEnding(words.at(-1) as string);
+};
 
 /** Reads address spans without looking for the display names beside them. */
 export function emailSpans(text: string): Span[] {
@@ -154,8 +158,11 @@ export const emailDetector: Detector = {
           const words = personTokens(display).filter((word) => !PARTICLES.has(word));
           if (words.length < 2 || !words.every((word) => mailbox.includes(skeleton(word).text)) || !personRun(display)) continue;
         }
-        const kind = orgDisplay(display) ? 'org' : 'person';
-        if (ctx.isAllowedHost(host) && (kind === 'org' || personTokens(display).length < 2 || !personRun(display))) continue;
+        const named = orgWords(display);
+        const kind = named || legalDisplay(display) ? 'org' : 'person';
+        // At a public provider a company word names the provider's own team. A sender that is a company only by
+        // its legal ending (`"QUORVEX PTE" <billing@gmail.com>`) is someone's company, and is replaced.
+        if (ctx.isAllowedHost(host) && (named || (kind === 'person' && (personTokens(display).length < 2 || !personRun(display))))) continue;
         out.push({ start: s, end: e, kind, priority: PRIORITY.displayName });
       }
     }
@@ -698,6 +705,8 @@ const ORG_LABEL_RE = new RegExp(String.raw`^(?:${phrases(`
   Razon social
 `)})[ \t]*:[ \t]*`, 'u');
 
+/** A legal suffix as a company writes it, in its own case. */
+const LEGAL = String.raw`(?:Ltd\.?|LTD\.?|Limited|LIMITED|L\.?L\.?C\.?|LLP|Inc\.?|INC\.?|GmbH|GMBH|PLC|Plc|Corp\.?|CORP\.?|Co\.|S\.L\.U\.?|S\.L\.?|S\.A\.U\.?|S\.A\.?|SLU|SL|SAU|SA|B\.V\.?|BV)`;
 /** A word of a company name: capitalised, all capitals, or written with digits or an ampersand (`H&M`). */
 const ORG_TOKEN = String.raw`\p{Lu}[\p{L}\p{M}\p{N}'’&\-]*`;
 const ORG_JOIN = String.raw`(?:&|and|y|e|de|del|la|las|los|of|the|for|el)`;
@@ -1400,7 +1409,7 @@ export function nameTokens(names: string[]): string[] {
   for (const name of names) {
     for (const raw of name.split(/\s+/u)) {
       const tok = raw.replace(EDGE_PUNCT, '');
-      if (NAME_TOKEN.test(tok) && !NAME_STOP.has(tok.toLowerCase()) && !legalForm(tok)) out.add(tok);
+      if (NAME_TOKEN.test(tok) && !NAME_STOP.has(tok.toLowerCase()) && !legalForm(tok) && !(raw.includes(`${tok}.`) && legalForm(`${tok}.`))) out.add(tok);
     }
   }
   return [...out];

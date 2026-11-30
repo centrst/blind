@@ -14,6 +14,7 @@ import { PairLog } from './pairlog.js';
 import { placeholderIdentities } from './identities.js';
 import { asciiLower, splitHost, Surrogates } from './surrogates.js';
 import { findSuspects } from './suspects.js';
+import { labelCollisions } from './unblind.js';
 import type { BlindOptions, BlindResult, Collision, DetectContext, Kind, KnownKind, KnownValue, Mapping, Pair, ReplaceWith, Span } from './types.js';
 import { BlindError, checkLimit, guard, InputTooLargeError, MAX_TEXT_LENGTH } from './errors.js';
 
@@ -65,6 +66,31 @@ function joinNames(spans: Span[], text: string): Span[] {
       gap.trim().split(/[ \t]+/).every((w) => w === '' || (PARTICLES.has(w.toLowerCase()) && !CONJUNCTIONS.has(w.toLowerCase())));
     if (last && joinable) out[out.length - 1] = { ...last, end: s.end, meta: last.meta === s.meta ? last.meta : undefined };
     else out.push(s);
+  }
+  return out;
+}
+
+/**
+ * The person words of `pairs` that an earlier version learned from a company
+ * sender written in capitals (`"QUORVEX LTD" <...>`): a legal form the
+ * mapping holds as a person both in capitals and in another letter case
+ * (`LTD` and `Ltd`), as that version wrote every such word. Looked for, every
+ * later `Ltd.` would be a name. A legal form held in one case only (`Pte`,
+ * listed as a person) is someone's name and is looked for as before.
+ */
+function legacyLegalForms(pairs: readonly Pair[]): Set<string> {
+  const spellings = new Map<string, Set<string>>();
+  for (const p of pairs) {
+    if (p.kind !== 'person') continue;
+    const key = p.real.toLowerCase();
+    if (!spellings.has(key)) spellings.set(key, new Set());
+    spellings.get(key)!.add(p.real);
+  }
+  const out = new Set<string>();
+  for (const forms of spellings.values()) {
+    const all = [...forms];
+    // `INC` and `Inc`: the capitals are a legal form; the other case is how that version wrote it in Title case.
+    if (all.some((f) => f === f.toUpperCase() && legalForm(f)) && all.some((f) => f !== f.toUpperCase())) for (const f of all) out.add(f);
   }
   return out;
 }
@@ -204,14 +230,14 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const unenforced = checkKnown(opts.known ?? []);
   const given: KnownValue[] = [...(opts.known ?? [])];
   const carried: KnownValue[] = [];
+  const legacy = legacyLegalForms(prev?.pairs ?? []);
   for (const p of prev?.pairs ?? []) {
     const kind = CARRIED[p.kind];
     // A kept kind's value from an earlier pair (a host of a replaced address) stays as written, so it is not looked for.
     // Nor is a value blind could write a pair for and cannot look for: the one letter of a name given with an
     // initial, what a caller's detector marked. Refused like a caller's entry, it would end the conversation.
-    // Nor is a person word that is a legal form alone (`LTD`), which a mapping from an earlier version can hold from a
-    // company sender written in capitals: looked for, every later `Ltd.` would be a name.
-    if (p.kind === 'person' && legalForm(p.real)) continue;
+    // Nor is a legal form an earlier version learned as a person word from a company sender in capitals.
+    if (p.kind === 'person' && legacy.has(p.real)) continue;
     if (kind && !keep.has(p.kind) && !(kind === 'domain' && isAllowedHost(p.real)) && !knownFault({ kind, value: p.real })) carried.push({ kind, value: p.real });
   }
   const known: KnownValue[] = [...given, ...carried];
@@ -727,9 +753,17 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       if (own.has(p) && leaksIn(foldLookalikes(p.fake))) planCollisions.push({ kind: p.kind, index });
     });
   }
+  // A host label of an earlier turn that a text writes would come back as the real label (see `labelCollisions`).
+  const labels = guard('blind', 'looking for host labels', () => labelCollisions(outTexts, mapping));
   const shared = collisions(mapping);
   const listed = new Set(shared.map((c) => c.index));
-  const reported = [...shared, ...planCollisions.filter((c) => !listed.has(c.index))].sort((a, b) => a.index - b.index);
+  const reported = [...shared];
+  for (const c of [...planCollisions, ...labels]) {
+    if (listed.has(c.index)) continue;
+    listed.add(c.index);
+    reported.push(c);
+  }
+  reported.sort((a, b) => a.index - b.index);
   const identities = mode === 'placeholder' ? placeholderIdentities(texts, active, opts.known ?? [], mapping) : [];
   return { texts: outTexts, identities, mapping, leaks, replaced: counts, collisions: reported };
 }

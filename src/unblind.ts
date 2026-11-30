@@ -29,7 +29,7 @@ interface Prepared {
   /** Where a fake of the mapping is written in a text. */
   findPairs: (text: string) => Array<[number, number]>;
   /** Where a substitute domain's label is written alone, with what it gives back: see `domainLabels`. */
-  findLabels: (text: string) => Array<[number, number, string | null]>;
+  findLabels: (text: string) => LabelHit[];
   /** Where a phone, IBAN or id fake is written in another layout, with its key in `flexReal`. */
   findFlex: (text: string) => Array<[number, number, string]>;
   /** The real value behind a phone, IBAN or id fake, by the fake's letters and digits. */
@@ -55,7 +55,7 @@ type Candidate = Span & {
   /** Where the value and anything it reads around it begin and end. */
   outerStart: number;
   outerEnd: number;
-} & ({ what: 'pair' } | { what: 'label'; real: string } | { what: 'flex'; real: string } | { what: 'invented' } | { what: 'amount'; occ: AmountOcc } | { what: 'date'; occ: DateOcc });
+} & ({ what: 'pair' } | { what: 'label'; real: string; index: number } | { what: 'flex'; real: string } | { what: 'invented' } | { what: 'amount'; occ: AmountOcc } | { what: 'date'; occ: DateOcc });
 
 /** Checks `mapping` and builds the lookups every restore of it reads. Throws `invalid-mapping` with the field when it is not valid. */
 function prepare(mapping: Mapping): Prepared {
@@ -110,7 +110,7 @@ function prepare(mapping: Mapping): Prepared {
   }
   for (const key of shared) flexReal.delete(key);
   const findFlex = flexFinder([...flexReal.keys()]);
-  const findLabels = placeholders ? () => [] : domainLabels(textPairs);
+  const findLabels = placeholders ? () => [] : domainLabels(pairs);
   const longest = pairs.reduce((n, p) => Math.max(n, p.fake.length), 0);
   // In another layout a fake takes up to two separators after each letter or digit.
   const longestFlex = 3 * [...flexReal.keys()].reduce((n, k) => Math.max(n, k.length), 0);
@@ -120,56 +120,78 @@ function prepare(mapping: Mapping): Prepared {
 
 /** A label of a substitute host blind draws: two or more words of letters joined by hyphens (`north-consulting`). */
 const DRAWN_LABEL = /^\p{L}{2,}(?:-\p{L}{2,})+$/u;
-const titleWords = (label: string, join: string): string => label.split('-').map(title).join(join);
+const titleWords = (label: string): string => label.split('-').map(title).join('-');
+const sentence = (label: string): string => title(label.slice(0, 1)) + label.slice(1).toLowerCase();
+
+/** A substitute host's label found alone in a text: where, what it gives back (null: stays and is listed), and the pair that holds it. */
+type LabelHit = [start: number, end: number, back: string | null, index: number];
 
 /**
  * Where a substitute domain's label is written alone, as a word of its own
- * (`your north-consulting address`, `North Consulting says`), and what it
- * gives back: the label of the real domain's registrable part, or null when
- * it stays as written and is listed in `invented`.
+ * (`your north-consulting address`), and what it gives back: the label of the
+ * real domain's registrable part, or null when it stays as written and is
+ * listed in `invented`.
  *
  * Only a label blind draws counts (two words or more joined by a hyphen, from
- * its own lists), never a one-word label, which may be an ordinary word (#72).
- * It comes back in the four forms a reply writes it in: as blind wrote it, in
- * capitals, each word capitalised, and each word capitalised with a space for
- * the hyphen. `north-consulting` for `siteaudit.example` gives `siteaudit`,
- * `SITEAUDIT`, `Siteaudit` and `Siteaudit`; for `site-audit.example`
- * `site-audit`, `SITE-AUDIT`, `Site-Audit` and `Site Audit`. Any other form
- * (`north consulting`, `NORTH CONSULTING`) stays and is listed. So does every
+ * its own lists), never a one-word label, which may be an ordinary word
+ * (#72), and only with its hyphen: `North Consulting` and `north consulting`
+ * are ordinary prose and stay, unlisted. It comes back in the four forms a
+ * reply writes it in, each in the real label's letters: as blind wrote it
+ * (`north-consulting` to `site-audit`), in sentence case (`Site-audit`), with
+ * each word capitalised (`Site-Audit`) and in capitals (`SITE-AUDIT`). Any
+ * other letter case (`north-Consulting`) stays and is listed. So does every
  * form of a label two real domains share, or one some real value of the
  * mapping is written as, since the reply may then mean that value. The first
  * pair with a label decides it, as for every other fake. Placeholders have no
  * labels.
  */
-function domainLabels(pairs: readonly Pair[]): (text: string) => Array<[number, number, string | null]> {
+function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
   const labelOf = (host: string): string => (splitHost(host.toLowerCase().replace(/\.$/, '')).reg.split('.')[0] ?? '');
   const reals = new Set(pairs.map((p) => p.real.toLowerCase()));
-  const labels = new Map<string, string | null>();
-  for (const p of pairs) {
-    if (p.kind !== 'domain') continue;
+  const labels = new Map<string, { real: string | null; index: number }>();
+  pairs.forEach((p, index) => {
+    if (p.kind !== 'domain') return;
     const fake = labelOf(p.fake);
     const real = labelOf(p.real);
-    if (!DRAWN_LABEL.test(fake) || !real || real === fake) continue;
+    if (!DRAWN_LABEL.test(fake) || !real || real === fake) return;
     const had = labels.get(fake);
-    if (had === undefined) labels.set(fake, reals.has(fake) || reals.has(fake.replaceAll('-', ' ')) ? null : real);
-    else if (had !== real) labels.set(fake, null);
-  }
+    if (had === undefined) labels.set(fake, { real: reals.has(fake) || reals.has(fake.replaceAll('-', ' ')) ? null : real, index });
+    else if (had.real !== real) had.real = null;
+  });
   if (labels.size === 0) return () => [];
-  const forms = [...labels.keys()].flatMap((l) => [l, l.replaceAll('-', ' ')]).sort((a, b) => b.length - a.length).map(esc);
+  const forms = [...labels.keys()].sort((a, b) => b.length - a.length).map(esc);
   const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}_.@-])(?:${forms.join('|')})(?![\p{L}\p{N}\p{M}_@-]|\.[\p{L}\p{N}])`, 'giu');
-  return (text) => [...text.matchAll(re)].map((m): [number, number, string | null] => {
+  return (text) => [...text.matchAll(re)].map((m): LabelHit => {
     const lit = m[0];
-    const fake = lit.toLowerCase().replaceAll(' ', '-');
-    const real = labels.get(fake);
+    const fake = lit.toLowerCase();
+    const { real, index } = labels.get(fake)!;
     let back: string | null = null;
     if (real) {
       if (lit === fake) back = real;
+      else if (lit === sentence(fake)) back = sentence(real);
+      else if (lit === titleWords(fake)) back = titleWords(real);
       else if (lit === fake.toUpperCase()) back = real.toUpperCase();
-      else if (lit === titleWords(fake, '-')) back = titleWords(real, '-');
-      else if (lit === titleWords(fake, ' ')) back = titleWords(real, ' ');
     }
-    return [m.index, m.index + lit.length, back];
+    return [m.index, m.index + lit.length, back, index];
   });
+}
+
+/**
+ * The domain pairs whose label unblind would give back in one of `texts`,
+ * blind copies made with `mapping`, by kind and index: an input text wrote
+ * the label of an earlier turn's host (`westerly-works`), so that text would
+ * not come back as written. `blind` lists them in `collisions`.
+ */
+export function labelCollisions(texts: readonly string[], mapping: Mapping): Collision[] {
+  if ((mapping.replaceWith ?? 'fake') === 'placeholder' || !mapping.pairs.some((p) => p.kind === 'domain')) return [];
+  const find = domainLabels(mapping.pairs);
+  if (!texts.some((t) => find(t).some(([, , back]) => back !== null))) return [];
+  const prep = prepare(mapping);
+  const out = new Set<number>();
+  for (const text of texts) {
+    for (const c of resolveSpans(candidates(text, prep))) if (c.what === 'label') out.add(c.index);
+  }
+  return [...out].sort((a, b) => a - b).map((index) => ({ kind: 'domain', index }));
 }
 
 /** Every span unblind might rewrite in `text`, before overlaps are resolved. */
@@ -184,8 +206,8 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     if (prep.log.knows(text.slice(start, end))) continue;
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
-  for (const [start, end, real] of prep.findLabels(text)) {
-    out.push({ ...at(start, end), ...(real === null ? { what: 'invented' as const } : { what: 'label' as const, real }), kind: 'domain', priority: 97 });
+  for (const [start, end, real, index] of prep.findLabels(text)) {
+    out.push({ ...at(start, end), ...(real === null ? { what: 'invented' as const } : { what: 'label' as const, real, index }), kind: 'domain', priority: 97 });
   }
   const pairSpans = out.filter((c) => c.what === 'pair');
   if (prep.mode === 'placeholder') {
