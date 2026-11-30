@@ -531,7 +531,7 @@ export class Surrogates {
   }
 
   private localFake(local: string, lang: Lang, again?: Rng): string {
-    return local.replace(/[A-Za-z]+|\d+/g, (run) => {
+    return local.replace(/\p{L}[\p{L}\p{M}]*|\d+/gu, (run) => {
       if (/\d/.test(run)) {
         const key = `dg|${run}`;
         let f = again ? undefined : this.memo.get(key);
@@ -542,7 +542,7 @@ export class Surrogates {
         return f;
       }
       const l = run.toLowerCase();
-      if (N.ROLE_WORDS.has(l) || l.length <= 2) return run;
+      if (N.ROLE_WORDS.has(l) || (/^[a-z]{1,2}$/.test(l))) return run;
       return this.localWord(l, lang, again);
     });
   }
@@ -661,11 +661,13 @@ export class Surrogates {
 
   private urlTokens(s: string, lang: Lang): string {
     if (!s) return s;
-    return s.replace(URL_TOKEN, (tok, local?: string, at?: string, dom?: string) => {
+    return s.replace(URL_TOKEN, (tok: string, local: string | undefined, at: string | undefined, dom: string | undefined, offset: number) => {
       if (local !== undefined && at !== undefined && dom !== undefined) {
         return this.address(local, at, dom, lang);
       }
-      if (/\d/.test(tok) && /^[A-Za-z0-9]+$/.test(tok)) return this.digitsLike(tok, false);
+      const secretField = /[?&#](?:token|key|secret|code|auth)=$/iu.test(s.slice(Math.max(0, offset - 9), offset));
+      const opaque = tok.length >= 20 && /[A-Z]/.test(tok) && /[a-z]/.test(tok) && (tok.match(/[a-z][A-Z]/g) ?? []).length >= 3;
+      if ((/\d/.test(tok) || opaque || (secretField && tok.length >= 12)) && /^[A-Za-z0-9]+$/.test(tok)) return this.digitsLike(tok, false);
       const mapped = this.tokenFake.get(nameKey(tok));
       return mapped ? adaptCase(tok, mapped) : tok;
     });
@@ -814,16 +816,22 @@ export class Surrogates {
   }
 
   iban(raw: string, orig: string = raw): string {
-    const compact = raw.replace(/\s/g, '').toUpperCase();
+    const value = compact(raw);
     return this.claimDigits('iban', orig, (n) => {
-      const fake = this.memoized(`iban|${compact}`, n, () => {
-        const country = compact.slice(0, 2);
-        const bban = this.digitsLike(compact.slice(4), false);
+      const fake = this.memoized(`iban|${value}`, n, () => {
+        const country = value.slice(0, 2);
+        const bban = this.digitsLike(value.slice(4), false);
         return country + this.ibanCheck(country, bban) + bban;
       });
       let i = 0;
       let out = '';
-      for (const ch of raw) out += ch === ' ' ? ch : (fake[i++] ?? ch);
+      for (const ch of raw) {
+        if (!/[A-Za-z0-9]/.test(ch)) out += ch;
+        else {
+          const substitute = fake[i++] ?? ch;
+          out += /[a-z]/.test(ch) ? substitute.toLowerCase() : substitute;
+        }
+      }
       return out;
     });
   }
@@ -922,8 +930,8 @@ export class Surrogates {
           break;
         }
         case 'iban': {
-          const key = `iban|${real.replace(/\s/g, '').toUpperCase()}`;
-          if (!this.memo.has(key)) this.memo.set(key, fake.replace(/\s/g, '').toUpperCase());
+          const key = `iban|${compact(foldLookalikes(real))}`;
+          if (!this.memo.has(key)) this.memo.set(key, compact(fake));
           break;
         }
         case 'id': {

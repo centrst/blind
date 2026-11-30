@@ -44,6 +44,8 @@ export const REGION_CODES: ReadonlySet<string> = new Set(
    UT VT VA WA WV WI WY DC PR GU VI AS MP AB BC MB NB NL NS NT NU ON PE QC SK YT`.trim().split(/\s+/),
 );
 const REGION = `(?:${[...REGION_CODES].join('|')})`;
+const US_STATES = 'Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|District of Columbia';
+const US_REGION = `(?:${REGION}|${US_STATES})`;
 
 const COUNTRIES = [
   'United States of America', 'United States', 'USA', 'U.S.A.', 'US', 'U.S.', 'United Kingdom', 'UK', 'U.K.', 'Great Britain',
@@ -76,12 +78,12 @@ const STREET_WORD = String.raw`(?:${WORD}|\d{1,3}(?:st|nd|rd|th))`;
  */
 const EN_STREET = String.raw`(?<![\p{L}\p{N}.,$€£¥%/])(?:${UNIT},?${SP})?\d{1,6}[A-Za-z]?(?:[-/]\d{1,4}[A-Za-z]?)?${SP}(?:${DIRECTION}${SP})?(?:${STREET_WORD}${SP}){1,4}${EN_SUFFIX}\.?(?:${SP}${DIRECTION})?(?![\p{L}\p{N}])(?:,?${SP}${UNIT})?`;
 
-const ES_FLOOR = String.raw`(?:\d{1,2}[º°ªo]|${ci('planta')}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?)(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
+const ES_FLOOR = String.raw`(?:\d{1,2}[º°ªo]|${ci('planta')}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
 /**
  * A Spanish street line: a street type, its name, maybe `nº`, the number, and maybe a
  * floor and door (`Calle de los Tilos Altos 14, 3º B`, `C/ Mayor 3`, `calle del Olmo, 14`).
  */
-const ES_STREET = String.raw`(?<![\p{L}\p{N}])(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])(?:${OPT_SP},?${OPT_SP}${ES_FLOOR})?`;
+const ES_STREET = String.raw`(?<![\p{L}\p{N}])(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])(?:${OPT_SP},?${OPT_SP}${ES_FLOOR}|${SP}\d{1,2}-[A-Za-z](?![\p{L}\p{N}]))?`;
 
 /** A box number in place of a street. */
 const BOX = String.raw`(?:P\.?[ \t]?O\.?${SP}${ci('Box')}|${ci('Apartado')}(?:${SP}${ci('de')}${SP}${ci('correos')})?)${SP}\d{1,6}(?![\p{L}\p{N}])`;
@@ -91,13 +93,13 @@ const STREET_RE = new RegExp(`${EN_STREET}|${ES_STREET}|(?<![\\p{L}\\p{N}])${BOX
 /** What may follow a street on its line, one piece at a time, each from where the last ended. */
 const LOCALITY_PIECES: RegExp[] = [
   // Brookhaven, OR 97399 / Ottawa, ON K1A 0B9
-  new RegExp(`${TOWN},?${SP}${REGION}${SP}(?:${US_ZIP}|${CA_POST})(?![\\p{L}\\p{N}])`, 'uy'),
+  new RegExp(`${TOWN},?${SP}(?:${US_REGION}${SP}${US_ZIP}|${REGION}${SP}${CA_POST})(?![\\p{L}\\p{N}])`, 'uy'),
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
   // 52990 Torrebruna
   new RegExp(`\\d{5}${SP}${TOWN}`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
-  new RegExp(`(?:${REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
+  new RegExp(`(?:${US_REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
 /** A town alone, as a comma piece. */
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');

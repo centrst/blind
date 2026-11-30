@@ -197,7 +197,7 @@ export function parseIpv6(s: string): number[] | null {
 
 // -------------------------------------------------------------------- detection
 
-const SEP = String.raw`[ \-]`;
+const SEP = String.raw`[ .\-]`;
 const CARD_RE = new RegExp(String.raw`(?<![\p{L}\p{N}\-.])\d{4}(?:${SEP}?\d{2,4}){2,4}(?:${SEP}?\d{1,3})?(?![\p{L}\p{N}]|[\-.]\d)`, 'gu');
 const SSN_RE = /(?<![\p{L}\p{N}\-.])\d{3}-\d{2}-\d{4}(?![\p{L}\p{N}]|[-.]\d)/gu;
 const DNI_RE = /(?<![\p{L}\p{N}\-.])\d{1,2}\.?\d{3}\.?\d{3}[ \-]?[A-Za-z](?![\p{L}\p{N}])/gu;
@@ -217,7 +217,10 @@ export function detectIds(text: string): IdMatch[] {
   const push = (start: number, raw: string, scheme: IdScheme): void => {
     out.push({ start, end: start + raw.length, scheme });
   };
-  for (const { start, raw } of matches(CARD_RE, text)) {
+  const cards = new RegExp(CARD_RE);
+  for (let match = cards.exec(text); match; match = cards.exec(text)) {
+    const [raw] = match;
+    const start = match.index;
     // The pattern can run on into a following number ("4111 1111 1111 1111 12/28"), so try
     // every prefix that ends between digit groups, longest first, and keep the first valid card.
     for (let end = raw.length; end >= 13; end--) {
@@ -229,6 +232,7 @@ export function detectIds(text: string): IdMatch[] {
       if (new Set(cand.replace(/\d/g, '')).size > 1) continue;
       if (validCard(cand.replace(/\D/g, ''))) {
         push(start, cand, 'card');
+        cards.lastIndex = start + end;
         break;
       }
     }

@@ -1,7 +1,7 @@
 import { detectAddresses } from './address.js';
 import { detectAmounts, MAX_AMOUNT_DIGITS } from './amounts.js';
 import { detectDates } from './dates.js';
-import { foldLookalikes, skeleton } from './fold.js';
+import { foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import { detectIds } from './ids.js';
 import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, spacedAtoms } from './match.js';
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
@@ -18,6 +18,7 @@ export const PRIORITY = {
   typedId: 88,
   phone: 85,
   amount: 80,
+  labelledReference: 79,
   date: 78,
   /** Above `known`, so a known town inside an address does not leave the rest of it behind. */
   address: 72,
@@ -31,22 +32,53 @@ export const PRIORITY = {
 } as const;
 
 
-const EMAIL_SRC = String.raw`[A-Za-z0-9._%+\-]+${AT_SRC}(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}`;
-const EMAIL_RE = new RegExp(String.raw`(?<![A-Za-z0-9._%+\-])${EMAIL_SRC}`, 'g');
+const EMAIL_SRC = String.raw`[\p{L}\p{M}\p{N}._%+\-]+${AT_SRC}(?:[\p{L}\p{M}\p{N}\-]+\.)+[\p{L}\p{M}]{2,}`;
+const EMAIL_RE = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}._%+\-])${EMAIL_SRC}(?![\p{L}\p{M}\p{N}_-])`, 'gu');
+// Written-out addresses require both pieces of syntax, or a bracketed at
+// sign followed by a dotted host. A bare “at” in prose is insufficient.
+const WRITTEN_AT = String.raw`(?:[ \t]+(?:at|arroba|@)[ \t]+|[ \t]*[\[(]at[\])][ \t]*|@)`;
+const WRITTEN_DOT = String.raw`(?:[ \t]+(?:dot|punto|\.)[ \t]+|[ \t]*\[(?:dot|\.)\][ \t]*)`;
+const WRITTEN_EMAIL = new RegExp(String.raw`(?<![\p{L}\p{N}._%+@-])(?<local>[A-Za-z0-9._%+-]+)(?<join>${WRITTEN_AT})(?<site>[A-Za-z0-9-]+)(?<dot>${WRITTEN_DOT}|\.)(?<tld>com|org|net|edu|gov|io|info|biz|es|uk|de|fr|ca|au|mx|example)(?![\p{L}\p{N}_-])`, 'giud');
+function writtenMailbox(match: RegExpMatchArray): string | undefined {
+  const { local, join, site, dot, tld } = match.groups!;
+  if (join === '@' && dot === '.') return undefined;
+  if (dot === '.' && !/[\[(]/.test(join!)) return undefined;
+  return `${local}@${site}.${tld}`;
+}
+
+export function canonicalEmail(value: string): string {
+  if (!/[ \t[(]/.test(value)) return value;
+  for (const match of value.matchAll(WRITTEN_EMAIL)) {
+    if (match[0].length === value.length) return writtenMailbox(match) ?? value;
+  }
+  return value;
+}
+
 const THROUGH_AT = new RegExp(String.raw`^.*?${AT_SRC}`, 'i');
 
 /** The host after an email's literal or escaped at sign. */
-export const emailHost = (value: string): string => value.replace(THROUGH_AT, '');
+export const emailHost = (value: string): string => canonicalEmail(value).replace(THROUGH_AT, '');
 export const urlHost = (value: string): string | undefined => /^(?:https?:\/\/)?([^/?#:]+)/i.exec(value)?.[1];
 
 const NAME_WORD = String.raw`\p{Lu}[\p{L}'’.\-]*`;
-const NAME_PART = String.raw`(?:(?:de|del|la|las|los|van|von|da|di|y)[ \t]+)*${NAME_WORD}`;
+const NAME_PARTICLE = 'de|del|la|las|los|van|von|da|di|der|den';
+const NAME_PART = String.raw`(?:(?:${NAME_PARTICLE}|y)[ \t]+)*${NAME_WORD}`;
 // `(?<=[:;,\s])` and not `(?<=[:;,]\s*)`: the same places, without rereading a long
 // run of whitespace at every position of it.
 const DISPLAY_RE = new RegExp(
-  String.raw`(?<=^|[:;,\s])(?<name>${NAME_WORD}(?:[ \t]+${NAME_PART}){0,4})[ \t]*<[ \t]*(?<email>${EMAIL_SRC})[ \t]*>`,
+  String.raw`(?<=^|[:;,\s])(?<name>${NAME_WORD}(?:,?[ \t]+${NAME_PART}){0,4})[ \t]*<[ \t]*(?<email>${EMAIL_SRC})[ \t]*>`,
   'gmud',
 );
+// An unquoted lower-case display name needs corroboration from the mailbox.
+const LOWER_DISPLAY_RE = new RegExp(
+  String.raw`(?<=^|[:;,\s])(?<name>\p{Ll}[\p{Ll}\p{M}'’-]*(?:[ \t]+\p{Ll}[\p{Ll}\p{M}'’-]*){1,3})[ \t]*<[ \t]*(?<email>${EMAIL_SRC})[ \t]*>`,
+  'gmud',
+);
+const UNCASED_DISPLAY_RE = new RegExp(
+  String.raw`^[ \t]*(?:[Ff]rom|[Tt]o|[Cc][Cc])[ \t]*:[ \t]*(?<name>(?:[\p{sc=Hebrew}\p{sc=Arabic}\p{M}]+[ \t]+){1,3}[\p{sc=Hebrew}\p{sc=Arabic}\p{M}]+)[ \t]*<[ \t]*(?<email>${EMAIL_SRC})[ \t]*>`,
+  'gmud',
+);
+const UNCASED_ORG = /^(?:מרפאת|מרפאה|חברת|חברה|شركة|مؤسسة|دار)[ \t]/u;
 const QUOTED_DISPLAY_RE = new RegExp(
   String.raw`"(?<name>[^"\n<>@]{2,60})"[ \t]*<[ \t]*(?<email>${EMAIL_SRC})[ \t]*>`,
   'gud',
@@ -61,7 +93,7 @@ const NOT_NAME = new Set([
 const ORG_WORD = new RegExp(
   String.raw`(?<![\p{L}])(?:` +
     [
-      String.raw`S\.?L\.?U?\.?|S\.?A\.?|S\.?L\.?P\.?|Inc\.?|LLC|Ltd\.?|GmbH|Corp\.?|B\.?V\.?|PLC|AG`,
+      String.raw`S\.?L\.?U?\.?|S\.?A\.?|S\.?L\.?P\.?|Inc\.?|L\.?L\.?C\.?|Ltd\.?|Limited|GmbH|Corp\.?|B\.?V\.?|PLC|AG`,
       'Asesor[ií]a|Asesores|Gestor[ií]a|Consultor[ií]a|Consultores|Consulting|Advisory|Abogados|Bufete|Notar[ií]a',
       'Cl[ií]nica|Clinic|Hospital|Farmacia|Pharmacy|Dental|Veterinaria',
       'Labs?|Partners|Holdings?|Group|Grupo|Studio|Estudio|Solutions|Soluciones|Services|Servicios|Works',
@@ -73,18 +105,26 @@ const ORG_WORD = new RegExp(
   'u',
 );
 
+/** Reads address spans without looking for the display names beside them. */
+export function emailSpans(text: string): Span[] {
+  const out: Span[] = [];
+  for (const m of text.matchAll(EMAIL_RE)) {
+    out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
+  }
+  for (const m of text.matchAll(WRITTEN_EMAIL)) {
+    if (writtenMailbox(m)) out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
+  }
+  return out;
+}
+
 export const emailDetector: Detector = {
   name: 'email',
   detect(text, ctx) {
-    const out: Span[] = [];
-    for (const m of text.matchAll(EMAIL_RE)) {
-      out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
-    }
-    for (const re of [DISPLAY_RE, QUOTED_DISPLAY_RE]) {
+    const out = emailSpans(text);
+    for (const re of [DISPLAY_RE, QUOTED_DISPLAY_RE, LOWER_DISPLAY_RE, UNCASED_DISPLAY_RE]) {
       for (const m of text.matchAll(re)) {
         const email = m.groups!.email as string;
-        const host = email.slice(email.lastIndexOf('@') + 1).toLowerCase();
-        if (ctx.isAllowedHost(host)) continue;
+        const host = emailHost(email).toLowerCase();
         const name = m.groups!.name as string;
         if (/\d/.test(name)) continue;
         const [ns, e] = m.indices!.groups!.name as [number, number];
@@ -99,7 +139,14 @@ export const emailDetector: Detector = {
         }
         if (e - s < 2) continue;
         // "Clínica Foxglove <info@...>" is a sender name, but not a person.
-        const kind = ORG_WORD.test(text.slice(s, e)) ? 'org' : 'person';
+        const display = text.slice(s, e);
+        if (re === LOWER_DISPLAY_RE) {
+          const mailbox = skeleton(email.slice(0, email.length - host.length)).text.split(/[^\p{L}]+/u);
+          const words = personTokens(display).filter((word) => !PARTICLES.has(word));
+          if (words.length < 2 || !words.every((word) => mailbox.includes(skeleton(word).text)) || !personRun(display)) continue;
+        }
+        const kind = ORG_WORD.test(display) || UNCASED_ORG.test(display) ? 'org' : 'person';
+        if (ctx.isAllowedHost(host) && (kind === 'org' || personTokens(display).length < 2 || !personRun(display))) continue;
         out.push({ start: s, end: e, kind, priority: PRIORITY.displayName });
       }
     }
@@ -111,6 +158,10 @@ const URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'\])}]+/gi;
 const URL_TRAILING = /[.,;:!?)\]]+$/;
 const BARE_HOST_RE = /(?<![\p{L}\p{N}\p{M}_.@%+\-])([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?![\p{L}\p{N}\p{M}_-]|\.[\p{L}\p{N}_-])(?::\d+)?(?:[/?#][^\s<>"'\])}]*)?/gu;
 
+const DOMAIN_CUE = /(?<![\p{L}\p{N}])(?:see|visit|website|web|visita|visite|sitio(?: web)?|here is the link|el enlace es)[ \t]*:?[ \t]+[("«“]?/giu;
+const DOMAIN_AFTER_CUE = new RegExp(BARE_HOST_RE.source, 'uy');
+const COMMON_TLD = /\.(?:com|org|net|edu|gov|io|info|biz|es|uk|de|fr|ca|au|mx|example)$/iu;
+
 export const urlDetector: Detector = {
   name: 'url',
   detect(text) {
@@ -119,6 +170,14 @@ export const urlDetector: Detector = {
       const trimmed = m[0].replace(URL_TRAILING, '');
       if (trimmed.length < 8) continue;
       out.push({ start: m.index!, end: m.index! + trimmed.length, kind: 'url', priority: PRIORITY.url });
+    }
+    for (const cue of text.matchAll(DOMAIN_CUE)) {
+      const start = cue.index + cue[0].length;
+      DOMAIN_AFTER_CUE.lastIndex = start;
+      const value = DOMAIN_AFTER_CUE.exec(text);
+      if (!value || !COMMON_TLD.test(value[1]!)) continue;
+      const written = value[0].replace(URL_TRAILING, '');
+      out.push({ start, end: start + written.length, kind: written === value[1] ? 'domain' : 'url', priority: PRIORITY.url });
     }
     return out;
   },
@@ -163,14 +222,28 @@ function privateHosts(texts: string[], found: Span[][], ctx: DetectContext): Spa
   });
 }
 
-const IBAN_RE = /(?<![\p{L}\p{N}])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![\p{L}\p{N}])/gu;
+const IBAN_RE = /(?<![\p{L}\p{N}])[A-Za-z]{2}\d{2}(?: ?[A-Za-z0-9]{4}){2,7}(?: ?[A-Za-z0-9]{1,3})?(?![\p{L}\p{N}])/gu;
+
+// Irregular groups are accepted when the country length and check digits agree.
+const IBAN_HEAD = /(?<![\p{L}\p{N}])[A-Za-z]{2}\d{2}(?=[ \t\u00a0\u202f-])/gu;
+const IBAN_ALNUM = /^[A-Za-z0-9]$/;
+const IBAN_GAP = /^[ \t\r\n\u00a0\u202f-]$/;
+function validIban(value: string): boolean {
+  const rearranged = value.slice(4) + value.slice(0, 4);
+  let remainder = 0;
+  for (const ch of rearranged) {
+    const cp = ch.charCodeAt(0);
+    remainder = cp >= 65 ? (remainder * 100 + cp - 55) % 97 : (remainder * 10 + cp - 48) % 97;
+  }
+  return remainder === 1;
+}
 
 export const ibanDetector: Detector = {
   name: 'iban',
   detect(text) {
     const out: Span[] = [];
     for (const m of text.matchAll(IBAN_RE)) {
-      const want = IBAN_LENGTHS[m[0].slice(0, 2)];
+      const want = IBAN_LENGTHS[m[0].slice(0, 2).toUpperCase()];
       if (!want) continue;
       let count = 0;
       let end = -1;
@@ -186,17 +259,36 @@ export const ibanDetector: Detector = {
       if (next !== undefined && next !== ' ') continue;
       out.push({ start: m.index!, end: m.index! + end, kind: 'iban', priority: PRIORITY.iban });
     }
-    return out;
+    for (const head of text.matchAll(IBAN_HEAD)) {
+      const start = head.index;
+      let value = head[0].toUpperCase();
+      const want = IBAN_LENGTHS[value.slice(0, 2)];
+      if (!want) continue;
+      const label = /(?:IBAN|cuenta|account)[ \t]*:?[ \t]*$/i.test(text.slice(Math.max(0, start - 20), start));
+      let end = start + value.length;
+      for (; end < Math.min(text.length, start + 2 * want) && value.length < want; end++) {
+        const ch = text[end]!;
+        if (IBAN_ALNUM.test(ch)) value += ch.toUpperCase();
+        else if (!IBAN_GAP.test(ch) || (!label && /[\r\n]/u.test(ch))) break;
+      }
+      if (value.length !== want || /[\p{L}\p{N}]/u.test(text[end] ?? '') || !validIban(value)) continue;
+      out.push({ start, end, kind: 'iban', priority: PRIORITY.iban });
+    }
+    return resolveSpans(out);
   },
 };
 
 const PHONE_RES: RegExp[] = [
-  /(?<![\p{L}\p{N}])(?:\+|00)\d{1,3}(?:[ .\-]?\(?\d{1,4}\)?){2,6}(?!\d)/gu,
-  /(?<![\p{L}\p{N}+])(?<![\d][.,])[6-9]\d{2}[ .\-]?\d{3}[ .\-]?\d{3}(?!\d)/gu,
-  /(?<![\p{L}\p{N}+])(?<![\d][.,])[6-9]\d{2}[ .\-]?\d{2}[ .\-]?\d{2}[ .\-]?\d{2}(?!\d)/gu,
-  /(?<![\p{L}\p{N}])(?:\+1[ .\-]?)?(?:\(\d{3}\)[ \t]?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?!\d)/gu,
+  /(?<![\p{L}\p{N}])(?:\+|00)\d{1,3}(?:[ \u00a0\u202f.\-]?\(?\d{1,4}\)?){2,6}(?!\d)/gu,
+  /(?<![\p{L}\p{N}+])(?<![\d][.,])[6-9]\d{2}[ \u00a0\u202f.\-]?\d{3}[ \u00a0\u202f.\-]?\d{3}(?!\d)/gu,
+  /(?<![\p{L}\p{N}+])(?<![\d][.,])[6-9]\d{2}[ \u00a0\u202f.\-]?\d{2}[ \u00a0\u202f.\-]?\d{2}[ \u00a0\u202f.\-]?\d{2}(?!\d)/gu,
+  /(?<![\p{L}\p{N}])(?:\+1[ \u00a0\u202f.\-]?)?(?:\(\d{3}\)[ \t\u00a0\u202f]?|\d{3}[ \u00a0\u202f.\-])\d{3}[ \u00a0\u202f.\-]\d{4}(?!\d)/gu,
+  // Spanish landline with a two-digit area code and explicitly separated groups.
+  /(?<![\p{L}\p{N}+])(?<![\d][.,])[89][1-8][ \u00a0\u202f.\-]\d{3}[ \u00a0\u202f.\-]\d{2}[ \u00a0\u202f.\-]\d{2}(?!\d)/gu,
+  // UK landlines in the national layout, with the leading zero and distinct groups.
+  /(?<![\p{L}\p{N}+])(?<![\d][.,])(?:02[03489][ \u00a0\u202f.\-]\d{4}[ \u00a0\u202f.\-]\d{4}|01\d{2}[ \u00a0\u202f.\-]\d{3}[ \u00a0\u202f.\-]\d{4}|01\d{3}[ \u00a0\u202f.\-]\d{6})(?![\p{L}\p{N}])/gu,
   // A UK mobile written nationally: 07700 900123, 07700 900 123, 07700900123.
-  /(?<![\p{L}\p{N}+])(?<![\d][.,])07\d{3}[ .\-]?\d{3}[ .\-]?\d{3}(?!\d)/gu,
+  /(?<![\p{L}\p{N}+])(?<![\d][.,])07\d{3}[ \u00a0\u202f.\-]?\d{3}[ \u00a0\u202f.\-]?\d{3}(?!\d)/gu,
 ];
 
 const ZIP4 = /^\d{5}-\d{4}$/u;
@@ -364,10 +456,11 @@ export const typedIdDetector: Detector = {
 // Context words. A title before a capitalised name marks a person, and a label
 // such as "DNI" or "policy number" marks the value after it as an id even when
 // its shape alone is too weak to count.
-const HONORIFIC = String.raw`(?:Sr|Sra|Srta|Dña|Dra|Dr|Mr|Mrs|Ms|Mx|Prof|Profa|Lic|Ing)\.?|D\.|Dª|Don|Doña|Miss|Mister|Señor|Señora|Señorita|Doctor|Doctora`;
+const TITLE_WORDS = String.raw`(?:Sr|Sra|Srta|Dña|Dra|Dr|Mr|Mrs|Ms|Mx|Prof|Profa|Lic|Ing)\.?|D\.|Dª|Don|Doña|Miss|Mister|Señor|Señora|Señorita|Doctor|Doctora`;
+const HONORIFIC = `${TITLE_WORDS}|${TITLE_WORDS.toUpperCase()}|doctor|doctora`;
 // A name after a title: no "y" between words, and a second title starts a new name.
 const TITLED_WORD = String.raw`(?!(?:${HONORIFIC})(?!\p{L}))${NAME_WORD}`;
-const TITLED_PART = String.raw`(?:(?:de|del|la|las|los|van|von|da|di)[ \t]+)*${TITLED_WORD}`;
+const TITLED_PART = String.raw`(?:(?:${NAME_PARTICLE})[ \t]+)*${TITLED_WORD}`;
 /** Titles a given name follows (`Don Luis`). After any other title one word is a surname (`Mr Holloway`, `Sra. Ruiz`). */
 const GIVEN_NAME_TITLE = /^(?:Dña|D\.|Dª|Don|Doña)(?!\p{L})/iu;
 const TITLE_BEFORE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?<title>${HONORIFIC})[ \t]+$`, 'u');
@@ -386,19 +479,22 @@ const HONORIFIC_RE = new RegExp(
   'gud',
 );
 const ID_LABEL = [
-  String.raw`DNI`, String.raw`NIE`, String.raw`NIF`, String.raw`CIF`, String.raw`NSS`, String.raw`SSN`,
+  String.raw`DNI`, String.raw`NIE`, String.raw`NIF`, String.raw`CIF`, String.raw`NSS`, String.raw`SSN(?:[ \t]+is\b)?`,
   String.raw`(?:social security|seguridad social)(?:[ \t]+(?:number|n[º°o]\.?|número))?`,
   String.raw`passport(?:[ \t]+(?:no\.?|number|#))?`, String.raw`pasaporte`,
   String.raw`(?:driver'?s?[ \t]+)?licen[cs]e(?:[ \t]+(?:no\.?|number|#))`, String.raw`carn[eé]t?[ \t]+de[ \t]+conducir`,
   String.raw`(?:tax|taxpayer|patient|member|customer|client|employee|policy|account)[ \t]+(?:id|no\.?|number|#)`,
-  String.raw`n[º°o]\.?[ \t]+de[ \t]+(?:cliente|socio|póliza|poliza|cuenta|afiliación|afiliacion|expediente|historia)`,
-  String.raw`(?:número|numero)[ \t]+de[ \t]+(?:cliente|socio|póliza|poliza|cuenta|afiliación|afiliacion|expediente|historia)`,
-  String.raw`póliza|poliza|NHC|historia[ \t]+clínica|expediente`,
+  String.raw`n[º°o]\.?[ \t]+de[ \t]+(?:cliente|socio|póliza|poliza|cuenta|afiliación|afiliacion|expediente|historia|siniestro)`,
+  String.raw`(?:número|numero)[ \t]+de[ \t]+(?:cliente|socio|póliza|poliza|cuenta|afiliación|afiliacion|expediente|historia|siniestro)`,
+  String.raw`póliza|poliza|N\.?H\.?C\.?|historia[ \t]+clínica|expediente|exp\.|siniestro|MRN`,
+  String.raw`(?:invoice|order|case|claim|ticket|ref\.?|referencia|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
 ].join('|');
 const LABELLED_ID_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})[ \t]*(?:n[º°o]\.?|#)?[ \t]*[:.#]?[ \t]*(?<value>[A-Za-z0-9](?:[A-Za-z0-9]|[ \-./](?=[A-Za-z0-9])){2,23})`,
+  String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})[ \t]*(?:n[º°o]\.?|#)?[ \t]*(?:[:.#]|-(?=[ \t]))?[ \t]*(?<value>[A-Za-z0-9](?:[A-Za-z0-9]|[ \-./](?=[A-Za-z0-9])){2,23})`,
   'giud',
 );
+
+const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
 
 export const contextDetector: Detector = {
   name: 'context',
@@ -411,6 +507,11 @@ export const contextDetector: Detector = {
       const name = text.slice(s, e).replace(/(?<=\p{L}{3})\.\s.*$/su, '').replace(/[.'’\-]+$/, '');
       if (name.split(/\s+/).every((w) => PARTICLES.has(w.toLowerCase()))) continue;
       out.push({ start: s, end: s + name.length, kind: 'person', priority: PRIORITY.honorific });
+    }
+    for (const m of text.matchAll(LOGIN_CUE)) {
+      const [start, end] = m.indices!.groups!.value!;
+      const value = text.slice(start, end);
+      if (value.length >= 3 && !notName(value)) out.push({ start, end, kind: 'id', priority: PRIORITY.labelledId });
     }
     const re = new RegExp(LABELLED_ID_RE.source, LABELLED_ID_RE.flags);
     const tokenTail = /(?:[A-Za-z0-9]|[\-./](?=[A-Za-z0-9]))*/y;
@@ -438,7 +539,9 @@ export const contextDetector: Detector = {
         re.lastIndex = s;
         continue;
       }
-      out.push({ start: s, end: s + tail.length, kind: 'id', priority: PRIORITY.labelledId });
+      // A date followed immediately by a serial is one labeled reference.
+      const priority = /^\d{4}-\d{2}-\d{2}[/-]\d{3,}$/.test(tail) ? PRIORITY.labelledReference : PRIORITY.labelledId;
+      out.push({ start: s, end: s + tail.length, kind: 'id', priority });
       re.lastIndex = e;
     }
     return out;
@@ -477,7 +580,7 @@ const phrases = (list: string): string => list.trim().split(/\s*\n\s*/).map(anyC
 
 /** A capitalised word of a name, or an initial (`J.`). */
 const CUE_WORD = String.raw`(?:\p{Lu}[\p{Ll}\p{Lu}\p{M}'’\-]*\p{L}|\p{Lu}\.)`;
-const CUE_PARTICLE = String.raw`(?:(?:de|del|la|las|los|van|von|da|di|der|den)[ \t]+)`;
+const CUE_PARTICLE = String.raw`(?:(?:${NAME_PARTICLE})[ \t]+)`;
 const cueRun = (most: number): string => String.raw`${CUE_WORD}(?:[ \t]+${CUE_PARTICLE}*${CUE_WORD}){0,${most - 1}}`;
 const CUE_RUN_RE = new RegExp(cueRun(4), 'gu');
 const TITLE_FIRST = new RegExp(String.raw`^(?:${HONORIFIC})(?![\p{L}])`, 'u');
@@ -551,6 +654,8 @@ const PERSON_LABEL_RE = new RegExp(
     Name
     Full name
     Patient
+    Patient name
+    Account holder
     Customer
     Client
     Contact
@@ -559,11 +664,18 @@ const PERSON_LABEL_RE = new RegExp(
     Attention
     Nombre
     Nombre completo
+    Nombre y apellidos
+    Titular
+    A/A
     Paciente
     Cliente
     Contacto
     Persona de contacto
-  `)})[ \t]*[:.][ \t]*(?<name>${cueRun(4)})(?=[ \t]*(?:[,;|(]|$))`,
+  `)})[ \t]*[:.][ \t]*(?<name>${cueRun(4)}(?:,[ \t]+${cueRun(3)})?)(?=[ \t]*(?:[,;|(]|$))`,
+  'du',
+);
+const MAIL_NAME_RE = new RegExp(
+  String.raw`^(?:[Ff]rom|[Tt]o|[Cc][Cc]|[Dd]e|[Pp]ara):[ \t]*(?<name>${cueRun(4)}(?:,[ \t]+${cueRun(3)})?)(?=[ \t]*(?:\[mailto:|$))`,
   'du',
 );
 const ORG_LABEL_RE = new RegExp(String.raw`^(?:${phrases(`
@@ -578,7 +690,7 @@ const ORG_LABEL_RE = new RegExp(String.raw`^(?:${phrases(`
 `)})[ \t]*:[ \t]*`, 'u');
 
 /** A legal suffix as a company writes it, in its own case. */
-const LEGAL = String.raw`(?:Ltd\.?|LTD\.?|LLC|LLP|Inc\.?|INC\.?|GmbH|GMBH|PLC|Plc|Corp\.?|CORP\.?|Co\.|S\.L\.U\.?|S\.L\.?|S\.A\.U\.?|S\.A\.?|SLU|SL|SAU|SA|B\.V\.?|BV)`;
+const LEGAL = String.raw`(?:Ltd\.?|LTD\.?|Limited|LIMITED|L\.?L\.?C\.?|LLP|Inc\.?|INC\.?|GmbH|GMBH|PLC|Plc|Corp\.?|CORP\.?|Co\.|S\.L\.U\.?|S\.L\.?|S\.A\.U\.?|S\.A\.?|SLU|SL|SAU|SA|B\.V\.?|BV)`;
 /** A word of a company name: capitalised, all capitals, or written with digits or an ampersand (`H&M`). */
 const ORG_TOKEN = String.raw`\p{Lu}[\p{L}\p{M}\p{N}'’&\-]*`;
 const ORG_JOIN = String.raw`(?:&|and|y|e|de|del|la|las|los|of|the|for|el)`;
@@ -634,7 +746,7 @@ const isLegal = (w: string): boolean => LEGAL_WORD.test(w);
 function personRun(run: string): boolean {
   return runWords(run).every(({ word }) => CUE_PARTICLE_WORD.test(word) || !notName(word));
 }
-const CUE_PARTICLE_WORD = /^(?:de|del|la|las|los|van|von|da|di|der|den)$/u;
+const CUE_PARTICLE_WORD = new RegExp(`^(?:${NAME_PARTICLE})$`, 'iu');
 
 /**
  * Whether `run` reads as a company: a company word or a legal suffix, and at
@@ -694,10 +806,11 @@ export const cueDetector: Detector = {
     lines.forEach((line, i) => {
       const c = line.content;
       if (c === '') return;
-      for (const re of [GREETING_RE, PERSON_LABEL_RE, CLOSING_NAME_RE]) {
+      for (const re of [GREETING_RE, PERSON_LABEL_RE, CLOSING_NAME_RE, MAIL_NAME_RE]) {
         const m = re.exec(c);
         if (!m) continue;
         const [s] = m.indices!.groups!.name as [number, number];
+        if (re === MAIL_NAME_RE && personTokens(m.groups!.name as string).length < 2) continue;
         // A greeting may name several people: `Hi Ana, Luis and Marta,`.
         for (const r of (m.groups!.name as string).matchAll(CUE_RUN_RE)) {
           // A title opens a name the context detector already reads (`Dear Dr. Tate`).
@@ -717,9 +830,14 @@ export const cueDetector: Detector = {
       // The name sits on the next line, or after one blank line (`Kind regards,`, a blank line, `Priya Raman`).
       const n = lines[i + 1]?.content === '' ? i + 2 : i + 1;
       const next = lines[n];
-      const who = next && NAME_LINE_RE.exec(next.content);
-      if (!next || !who) return;
-      named(next.at, who.groups!.name as string);
+      if (!next) return;
+      const signature = next.content.replace(/^--[ \t]+/, '');
+      const prefix = next.content.length - signature.length;
+      const [person, company] = signature.split(/[ \t]+\|[ \t]+/u, 2);
+      const who = NAME_LINE_RE.exec(person!);
+      if (!who) return;
+      named(next.at + prefix, who.groups!.name as string);
+      if (company && ORG_LINE_RE.test(company) && orgRunOk(company)) add(next.at + prefix + signature.lastIndexOf(company), company, 'org');
       for (const after of lines.slice(n + 1, n + 4)) {
         if (after.content === '') break;
         const m = ORG_LINE_RE.exec(after.content);
@@ -800,9 +918,38 @@ export const addressDetector: Detector = {
   },
 };
 
+/** Explicit vCard blocks disambiguate N, FN and ADR from prose labels. */
+const vcardDetector: Detector = {
+  name: 'vcard',
+  detect(text) {
+    if (!/BEGIN:VCARD/i.test(text)) return [];
+    const out: Span[] = [];
+    let inCard = false;
+    for (const { content, at } of lineSpans(text)) {
+      if (/^BEGIN:VCARD$/i.test(content)) { inCard = true; continue; }
+      if (/^END:VCARD$/i.test(content)) { inCard = false; continue; }
+      if (!inCard) continue;
+      const field = /^(N|FN|ADR)(?:;[^:\r\n]+)?:(.*)$/id.exec(content);
+      if (!field) continue;
+      const [start, end] = field.indices![2]!;
+      if (field[1]!.toUpperCase() === 'ADR') {
+        // The seventh field is the country. The first six are private.
+        let offset = at + start;
+        for (const piece of field[2]!.split(/(?<!\\);/).slice(0, 6)) {
+          if (piece.length > 1) out.push({ start: offset, end: offset + piece.length, kind: 'place', priority: PRIORITY.address });
+          offset += piece.length + 1;
+        }
+      } else if (end - start > 1 && /\p{L}/u.test(field[2]!)) {
+        out.push({ start: at + start, end: at + end, kind: 'person', priority: PRIORITY.displayName });
+      }
+    }
+    return out;
+  },
+};
+
 export const builtinDetectors: Detector[] = [
   urlDetector, emailDetector, ibanDetector, typedIdDetector, phoneDetector, amountDetector, dateDetector,
-  contextDetector, idDetector, cueDetector, addressDetector,
+  contextDetector, idDetector, cueDetector, addressDetector, vcardDetector,
 ];
 
 // ---------------------------------------------------------------- known values
@@ -1060,7 +1207,7 @@ function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
     return () => (m ??= make());
   };
   if (k.kind === 'phone') {
-    const digits = k.value.replace(/\D/g, '');
+    const digits = foldLookalikes(k.value).replace(/\D/g, '');
     const keys = [digits];
     for (let n = 3; n >= 1; n--) {
       if (COUNTRY_CODES.has(digits.slice(0, n)) && digits.length - n >= 7) {
@@ -1078,11 +1225,14 @@ function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
     // Every match writes the digits of one alternative with only separators between them.
     return { kind: k.kind, skel: false, exact: undefined, cased, find, space: 'digits', keys };
   }
-  // The text is read folded (see `foldLookalikes`), so the value is folded the same way.
+  // Build patterns and prefilter keys in the same form as detection input.
   const values = knownForms(k)
     .forms.slice()
     .sort((a, b) => b.length - a.length)
-    .map((f) => (textual ? skeleton(foldLookalikes(f)).text : foldLookalikes(f)));
+    .map((f) => {
+      const folded = foldLookalikes(f);
+      return textual ? skeleton(folded).text : stripInvisible(folded).normalize('NFC');
+    });
   const find = lazy(() => alternativesMatcher(values.map((v) => (v ? edged(v, spacedAtoms(v)) : [])), '', '', textual ? 'u' : 'iu'));
   const exact = stopWordValue(k.value) ? k.value : undefined;
   // `spacedAtoms` matches every character but whitespace as written, so each match holds every
@@ -1385,7 +1535,15 @@ function foundHere(spans: Span[], length: number): Span[] {
   const read = (kind: Span['kind']): Uint8Array => coverage(spans.filter((s) => s.kind === kind && s.meta !== CARRIED_NAME), length);
   const people = read('person');
   const orgs = read('org');
-  return spans.map((s) => (s.meta === CARRIED_NAME && covered(s.kind === 'person' ? people : orgs, s.start, s.end) ? { start: s.start, end: s.end, kind: s.kind, priority: s.priority } : s));
+  return spans.flatMap((span) => {
+    if (span.meta !== CARRIED_NAME) return [span];
+    const sameKind = span.kind === 'person' ? people : orgs;
+    // A fresh full name can cover a carried surname with higher priority.
+    if (everyCovered(sameKind, span.start, span.end)) return [];
+    return covered(sameKind, span.start, span.end)
+      ? [{ start: span.start, end: span.end, kind: span.kind, priority: span.priority }]
+      : [span];
+  });
 }
 
 /**
@@ -1396,9 +1554,9 @@ function foundHere(spans: Span[], length: number): Span[] {
  * the ones carried from earlier turns: only a listed full name has its
  * two-letter parts found in lower case.
  */
-export function findSpans(texts: string[], ctx: DetectContext, detectors: Detector[], listed: KnownValue[] = ctx.known ?? []): Span[][] {
-  const detected = privateHosts(texts, texts.map((t) => {
-    const raw = detectors.flatMap((d) => d.detect(t, ctx)).filter((s) => {
+export function findSpans(texts: string[], ctx: DetectContext, detectors: Detector[], listed: KnownValue[] = ctx.known ?? [], callerSpans?: (index: number) => Span[]): Span[][] {
+  const detected = privateHosts(texts, texts.map((t, index) => {
+    const raw = [...detectors.flatMap((d) => d.detect(t, ctx)), ...(callerSpans?.(index) ?? [])].filter((s) => {
       if ((s.kind === 'amount' || s.kind === 'date') && !s.meta) return false;
       return s.start >= 0 && s.end <= t.length;
     });
@@ -1410,7 +1568,17 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
     // A name or company an address of this call gives away is one this call found, also where a carried
     // one holds the place: the mention is read under it, so `foundHere` sees both.
     const own = spans.filter((s) => s.meta !== CARRIED_NAME);
-    const given = [...(addressed.orgs[ti] ?? []), ...(own.length < spans.length ? bareMentions(text, addressed.people, own, PRIORITY.mention) : [])];
+    const signatures: Span[] = [];
+    if (addressed.people.length) {
+      for (const line of lineSpans(text)) {
+        const name = NAME_LINE_RE.exec(line.content)?.groups?.name;
+        if (!name || personTokens(name).length < 2 || namedKind(name) !== 'person') continue;
+        const words = personTokens(name);
+        if (!addressed.people.some((person) => skeleton(person).text === skeleton(words[0]!).text)) continue;
+        signatures.push({ start: line.at, end: line.at + name.length, kind: 'person', priority: PRIORITY.cue });
+      }
+    }
+    const given = [...(addressed.orgs[ti] ?? []), ...signatures, ...(own.length < spans.length ? bareMentions(text, addressed.people, own, PRIORITY.mention) : [])];
     return given.length ? resolveSpans(foundHere([...spans, ...given], text.length)) : spans;
   });
   // "Pilar Gómez <pilar@...>" in one text covers a later "Hola Pilar" in any text of the call,
@@ -1423,13 +1591,18 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
   // as written or in capitals, even where the text also writes it in lower case.
   const parts = knownParts(ctx.known ?? []);
   // A company found once is found again by its full name, written the same way.
-  const orgs = [...new Set(firstPass.flatMap((spans, ti) => spans.filter((s) => s.kind === 'org').map((s) => (texts[ti] as string).slice(s.start, s.end).trim())))]
-    .filter((o) => o.length >= 4 && /\p{Lu}/u.test(o));
+  const orgs = [...new Set(firstPass.flatMap((spans, ti) => spans.filter((s) => s.kind === 'org').flatMap((s) => {
+    const name = (texts[ti] as string).slice(s.start, s.end).trim();
+    return [name, name.replace(ORG_SUFFIX, '').trim()];
+  })))]
+    .filter((o) => o.length >= 4 && (/\p{Lu}/u.test(o) || UNCASED_ORG.test(o)));
+  const uncasedOrgs = knownDetector(orgs.filter((value) => UNCASED_ORG.test(value)).map((value) => ({ kind: 'org', value })));
   const found = firstPass.map((spans, ti) => {
     const text = texts[ti] as string;
     const named = bareMentions(text, tokens, spans, PRIORITY.mention);
     const people = [...named, ...bareMentions(text, parts, [...spans, ...named], PRIORITY.mention, true)];
-    return resolveSpans([...spans, ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention)]);
+    const echoed = uncasedOrgs.detect(text, ctx).map((span) => ({ ...span, priority: PRIORITY.mention }));
+    return resolveSpans([...spans, ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention), ...echoed]);
   });
   // A two-letter part in lower case ("li" of "Li Na") is the name too, unless the
   // language of the text there writes it as a word ("al" in "Fue al banco").

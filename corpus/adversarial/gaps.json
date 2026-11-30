@@ -121,8 +121,7 @@
     "secrets": [
       "jpemberton42"
     ],
-    "expect": "silent",
-    "why": "No built-in detector looks for usernames or logins, `Username:` is not a label any detector reads, and with two digits the value is too weak to be an id.",
+    "expect": "replaced",
     "seed": "adv"
   },
   {
@@ -132,8 +131,7 @@
     "secrets": [
       "jpemberton"
     ],
-    "expect": "silent",
-    "why": "A lower-case login with no digits reads as an ordinary word to every pattern.",
+    "expect": "replaced",
     "seed": "adv"
   },
   {
@@ -188,8 +186,7 @@
     "secrets": [
       "020 7946 0958"
     ],
-    "expect": "silent",
-    "why": "The phone patterns read a UK number with `+44` or `0044`, and a mobile with `07`, but not a landline written nationally.",
+    "expect": "replaced",
     "seed": "adv"
   },
   {

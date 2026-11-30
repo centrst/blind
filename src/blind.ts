@@ -1,7 +1,7 @@
 import { AmountPlan, amountKey, detectPercents, freeAmountFake, parseNumber, type AmountOcc } from './amounts.js';
 import { dateKey, freeDateFake, shiftOcc, type DateOcc } from './dates.js';
-import { afterSurnameTitle, builtinDetectors, callerDetector, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
-import { foldLookalikes, skeleton, stripInvisible } from './fold.js';
+import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
+import { detectionText, foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import type { IdMeta } from './ids.js';
 import { TextLanguage, type Lang } from './language.js';
 import { checkLeaks, denyDomains, shortTextLeaks, type Original } from './leaks.js';
@@ -214,12 +214,47 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const known: KnownValue[] = [...given, ...carried];
   const ctx: DetectContext = { dateOrder, isAllowedHost, known };
 
-  const detectors = [...builtinDetectors, knownDetector(given), carriedDetector(carried), ...(opts.detectors ?? []).map(callerDetector)];
+  const detectors = [...builtinDetectors, knownDetector(given), carriedDetector(carried)];
+  const custom = (opts.detectors ?? []).map(callerDetector);
   // Detection reads a same-length fold of each text, so look-alike letters and
   // full-width forms are seen as the plain characters they imitate.
   const folded = texts.map(foldLookalikes);
-  const found = guard('blind', 'detecting values', () => findSpans(folded, ctx, detectors, given));
-  const spansByText = mode === 'placeholder' ? found.map((spans, ti) => joinNames(spans, folded[ti] as string)) : found;
+  const reading = folded.map(detectionText);
+  const callerSpans = custom.length ? (index: number): Span[] => {
+    const raw = folded[index]!;
+    const spans = custom.flatMap((detector) => detector.detect(raw, ctx));
+    const { start, end } = reading[index]!;
+    if (!start || !end) return spans;
+    // Prepared detectors still receive the same-length fold and use its offsets.
+    const boundary = (offsets: number[], target: number): number => {
+      let low = 0;
+      let high = offsets.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (offsets[middle]! < target) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    return spans.filter((span) => span.start >= 0 && span.end <= raw.length && span.start < span.end).map((span) => {
+      const range = { start: boundary(end, span.start + 1), end: boundary(start, span.end) };
+      if (span.kind !== 'amount' || !span.meta) return { ...span, ...range };
+      const amount = span.meta as AmountOcc;
+      return { ...span, ...range, meta: { ...amount, ...range, fullStart: boundary(end, amount.fullStart + 1), fullEnd: boundary(start, amount.fullEnd) } };
+    });
+  } : undefined;
+  const found = guard('blind', 'detecting values', () => findSpans(reading.map((item) => item.text), ctx, detectors, given, callerSpans));
+  const spansByText = found.map((spans, ti) => {
+    const { text, start, end } = reading[ti]!;
+    const joined = mode === 'placeholder' ? joinNames(spans, text) : spans;
+    if (!start || !end) return joined;
+    return joined.map((span) => {
+      const range = { start: start[span.start]!, end: end[span.end - 1]! };
+      if (span.kind !== 'amount') return { ...span, ...range };
+      const amount = span.meta as AmountOcc;
+      return { ...span, ...range, meta: { ...amount, ...range, fullStart: start[amount.fullStart]!, fullEnd: end[amount.fullEnd - 1]! } };
+    });
+  });
   // The spans blind writes over. A kept span took part in resolution, so no other kind claims its
   // text, and it still masks the paranoid sweep and language detection, but it is written as it stands.
   const active = keep.size ? spansByText.map((spans) => spans.filter((s) => !keep.has(s.kind))) : spansByText;
@@ -369,7 +404,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
           if (!isAllowedHost(real)) addOriginal('domain', real);
           break;
         case 'email': {
-          out = make(() => sur.email(real, orig, around));
+          out = make(() => sur.email(canonicalEmail(real), orig, around));
           // A role address on a public platform (no-reply@...) stays as it is on purpose.
           if (out.toLowerCase() !== real.toLowerCase()) addOriginal('email', real);
           const host = emailHost(real);

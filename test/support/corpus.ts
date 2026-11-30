@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { builtinDetectors, findSpans, knownDetector } from '../../src/detect.js';
+import { afterSurnameTitle, builtinDetectors, findSpans, knownDetector } from '../../src/detect.js';
 import { gluedPrefixBefore } from '../../src/script.js';
 import { blind, unblind } from '../../src/index.js';
 import { DEFAULT_ALLOW_DOMAINS, PARTICLES } from '../../src/names.js';
@@ -151,7 +151,10 @@ export function containsWord(hay: string, needle: string): boolean {
 /** True when the annotated value still shows in the blind text. */
 export function survives(kind: string, value: string, output: string): boolean {
   if (kind === 'person') {
-    const toks = value.split(/\s+/).filter((t) => t.length >= 3 && !PARTICLES.has(t.toLowerCase()));
+    const words = value.split(/\s+/);
+    // A title on its own reveals neither the person's given name nor their surname.
+    if (words.length > 1 && afterSurnameTitle(value, value.indexOf(words[1]!, words[0]!.length))) words.shift();
+    const toks = words.filter((t) => t.length >= 3 && !PARTICLES.has(t.toLowerCase()));
     return toks.some((t) => containsWord(output, t));
   }
   return containsWord(output, value);

@@ -64,6 +64,7 @@ const LOWER_KEY: Record<string, string> = (() => {
 })();
 
 const INVISIBLE_CH = new RegExp(`^${INVISIBLE.source}$`);
+let graphemes: Intl.Segmenter | undefined;
 
 export const stripInvisible = (s: string): string => s.replace(INVISIBLE, '');
 
@@ -75,6 +76,32 @@ export function visibleOffsets(orig: string): number[] {
   const from: number[] = [];
   for (let i = 0; i < orig.length; i++) if (!INVISIBLE_CH.test(orig[i] as string)) from.push(i);
   return from;
+}
+
+/**
+ * Read canonically equivalent text and ignore invisible formatting without
+ * losing the original range of a match.
+ */
+export function detectionText(folded: string): { text: string; start?: number[]; end?: number[] } {
+  const visible = stripInvisible(folded);
+  const text = visible.normalize('NFC');
+  if (text === folded) return { text };
+  const offsets = visibleOffsets(folded);
+  if (text === visible) return { text, start: offsets, end: offsets.map((at) => at + 1) };
+  const start: number[] = [];
+  const end: number[] = [];
+  // Grapheme boundaries preserve canonical sequences, including conjoining
+  // Hangul jamo. Only a changed segment needs to share an original range.
+  graphemes ??= new Intl.Segmenter('und', { granularity: 'grapheme' });
+  for (const { segment, index } of graphemes.segment(visible)) {
+    const value = segment.normalize('NFC');
+    const changed = value !== segment;
+    for (let i = 0; i < value.length; i++) {
+      start.push(offsets[index + (changed ? 0 : i)]!);
+      end.push(offsets[index + (changed ? segment.length - 1 : i)]! + 1);
+    }
+  }
+  return { text, start, end };
 }
 
 export interface Skeleton {

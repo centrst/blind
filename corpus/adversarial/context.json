@@ -88,14 +88,13 @@
     "secrets": [
       "ana_ruiz"
     ],
-    "expect": "silent",
+    "expect": "replaced",
     "known": [
       {
         "kind": "person",
         "value": "Ana Ruiz"
       }
     ],
-    "why": "An underscore counts as a word character, so the name is not a whole word. The leak check applies the same rule.",
     "seed": "adv"
   },
   {

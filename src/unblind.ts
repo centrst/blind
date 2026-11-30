@@ -1,6 +1,6 @@
 import { detectAmounts, formatNumber, parseNumber, type AmountOcc } from './amounts.js';
 import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
-import { emailDetector, resolveSpans } from './detect.js';
+import { emailSpans, resolveSpans } from './detect.js';
 import { foldLookalikes } from './fold.js';
 import { PLACEHOLDER_RE } from './replace.js';
 import { fakeFinder, FLEX_MIN, flexFinder, flexKey, flexRestore, literalFinder } from './match.js';
@@ -126,7 +126,6 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     if (prep.log.knows(text.slice(start, end))) continue;
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
-  const ctx = { dateOrder: prep.mapping.dateOrder, isAllowedHost: () => false };
   const pairSpans = out.filter((c) => c.what === 'pair');
   if (prep.mode === 'placeholder') {
     // A placeholder the mapping does not know was made up by the model.
@@ -135,8 +134,7 @@ function candidates(text: string, prep: Prepared): Candidate[] {
       out.push({ ...at(m.index, m.index + m[0].length), what: 'invented', kind: 'person', priority: 99 });
     }
   }
-  for (const s of emailDetector.detect(text, ctx)) {
-    if (s.kind !== 'email') continue;
+  for (const s of emailSpans(text)) {
     if (prep.log.knows(text.slice(s.start, s.end))) continue;
     // An address inside a fake URL belongs to that URL.
     if (pairSpans.some((p) => s.start < p.end && p.start < s.end)) continue;

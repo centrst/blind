@@ -14,7 +14,7 @@ const NOTE = [
   'Nos vemos con Lucía,',
   'Patient Ana Ruiz was seen on Tuesday and sent home.',
   'Reference 123 45 6789 is on the form. Follow @AnaRuiz_Design for updates.',
-  'Write to ana at gestoria dot example before Friday.',
+  'Write to ana at gestoria dot invalid before Friday.',
   'Payload: UGFyYSBBbmEgUnVpeg==',
 ].join('\n');
 
@@ -29,7 +29,7 @@ describe('paranoid mode', () => {
       'name:Patient Ana Ruiz',
       'number:123 45 6789',
       'handle:@AnaRuiz_Design',
-      'address:at gestoria dot example',
+      'address:at gestoria dot invalid',
       'encoded:UGFyYSBBbmEgUnVpeg==',
     ]);
     expect(res.leaks.ok).toBe(false);
@@ -163,8 +163,8 @@ describe('paranoid mode', () => {
       }
     }
     expect(caught.sort()).toEqual([
-      'E3', 'E4', 'F13', 'F14', 'O1', 'O3', 'O4', 'S2', 'S5', 'S6', 'X7', 'X8', 'X15', 'X17',
-      'G6', 'G8', 'G10', 'G15', 'G16', 'G17', 'G18', 'G19', 'G21', 'G22', 'G24', 'G25', 'G26', 'G27', 'G29',
+      'E3', 'E4', 'F13', 'F14', 'O3', 'S6', 'X7', 'X8', 'X15', 'X17',
+      'G6', 'G8', 'G10', 'G15', 'G16', 'G18', 'G19', 'G21', 'G22', 'G24', 'G25', 'G26', 'G27', 'G29',
     ].sort());
   });
 });

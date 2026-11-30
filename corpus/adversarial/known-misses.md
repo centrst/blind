@@ -2,13 +2,12 @@
 
 Generated from `corpus/adversarial/*.json` by `pnpm known-misses`. Do not edit by hand.
 
-51 inputs slip through silently. 69 more in the same set are caught, either replaced or reported by the leak check. Each miss below has a test marked expected-to-fail, so the build notices the day one starts working and this list gets shorter.
+43 inputs slip through silently. 77 more in the same set are caught, either replaced or reported by the leak check. Each miss below has a test marked expected-to-fail, so the build notices the day one starts working and this list gets shorter.
 
 A miss is silent when the value stays in the blind text and the leak check has nothing recorded to look for. When the leak check can see the value it reports it and the CLI exits 2, which counts as caught.
 
 | ID | Category | Input | What slips and why |
 | --- | --- | --- | --- |
-| X6 | context | `"Usuario: ana_ruiz en la plataforma"` | An underscore counts as a word character, so the name is not a whole word. The leak check applies the same rule. |
 | X7 | context | `"Handle: @AnaRuiz_Design"` | Camel case glues the two names into one word, which the whole-word rule skips. |
 | X8 | context | `"Gracias #anaruiz por todo"` | Joined lower-case names are one token, not a known form. |
 | X15 | context | `"The retainer for Strand & Partners is due on Friday."` | In prose only a legal suffix marks a company. A company word alone (Partners, Group, Studio) is too common in ordinary sentences to count, so a known list or a NER detector finds it. |
@@ -24,13 +23,10 @@ A miss is silent when the value stays in the blind text and the leak check has n
 | G8 | gaps | `"The pickup point is 41.0213, -31.4472 behind the shop."` | No built-in detector looks for coordinates. Each half is a decimal number without a currency, which is not an amount. |
 | G9 | gaps | `"Card ending 4242, CVV 381, expires 04/29."` | A three-digit code is too short to be an id, `CVV` is not an id label, and a month and two-digit year is not a date to blind. |
 | G10 | gaps | `"The van was ZZ71 QXJ, parked outside."` | No built-in detector looks for plates. With two digits it is too weak to be an id. |
-| G11 | gaps | `"Username: jpemberton42"` | No built-in detector looks for usernames or logins, `Username:` is not a label any detector reads, and with two digits the value is too weak to be an id. |
-| G12 | gaps | `"Log in as jpemberton with the usual password."` | A lower-case login with no digits reads as an ordinary word to every pattern. |
 | G13 | gaps | `"Device 02:5E:A1:3C:77:B9 joined the network."` | IPv4 and IPv6 addresses are typed ids, MAC addresses are not, and the colon-separated pairs are too short for the generic id pattern. |
 | G14 | gaps | `"The patient, aged 47, lives alone above the bakery."` | Ages, job titles and other details that identify someone only in combination are not a kind blind replaces. |
 | G15 | gaps | `"name,city\nOdalys Brenwick,Torrebruna"` | Column and field names such as `name` or `city` are not used to find values, and a CSV row has no greeting, signature or label to start from. |
 | G16 | gaps | `"BIC: QXKRESMMXXX for the transfer."` | No built-in detector looks for SWIFT or BIC codes. Eleven letters without a digit are not an id. |
-| G17 | gaps | `"Call 020 7946 0958 after noon."` | The phone patterns read a UK number with `+44` or `0044`, and a mobile with `07`, but not a landline written nationally. |
 | G18 | gaps | `"Llámame al (55) 1234-5678 por la tarde."` | A two-digit area code in brackets followed by four and four digits matches none of the phone layouts. |
 | G19 | gaps | `"Appelez le 01 99 00 41 27 demain."` | Five pairs of digits match none of the phone layouts. Locales other than English and Spanish are not found. |
 | G20 | gaps | `"Termin am 7. April 2026 in der Praxis."` | The date patterns read English and Spanish forms. A day with a full stop before the month is not one of them. |
@@ -45,13 +41,9 @@ A miss is silent when the value stays in the blind text and the leak check has n
 | G29 | gaps | `"Please send it to 4417 Larkspur Hollow Rd, Brookhaven by Friday."` | A town alone after a street counts only up to a comma, a stop or the end of its line. Followed by more of the sentence, its words cannot be told from the start of a new clause (`Rd, Please call`). The street is replaced. |
 | G30 | gaps | `"4417 Larkspur Hollow Rd\nBrookhaven"` | Outside a labelled block, a line below a street counts when it holds a postal code, or is a town with a postal code line after it. A capitalised line alone could be the next sentence, so it is not read. The street is replaced. |
 | G31 | gaps | `"Ship to\nPlease leave the parcel with the neighbour at the back door\n4417 larkspur hollow rd"` | A block passes over up to two lines of six words or fewer above the street. A longer line ends it, so a sentence below a label is not read as an address, and a street in lower case is found only inside a block. |
-| O1 | obfuscated | `"Write to ana at gestoria dot example before Friday."` | Spelled-out "at" and "dot" are prose, not an address. The known domain never appears in its dotted form, so neither the detectors nor the leak check see it. |
 | O3 | obfuscated | `"Write to ana@gestoria .example before Friday."` | A space inside the domain breaks the address pattern and the known domain pattern. The local part is caught through the known name only. |
-| O4 | obfuscated | `"Contact: ana [at] gestoria [dot] example"` | Bracketed "at" and "dot" words are not an address, and the known domain is not written out. |
-| S2 | splits | `"Pagar a ES91 210 0041 8450 2000 5133 2 hoy."` | The IBAN pattern wants groups of four. Irregular grouping is not recognised, and the leak check only watches values it already found. |
 | S3 | splits | `"Llama al +34 791 123\n456 por la tarde."` | Separators in a phone number may be spaces, dots or dashes, not newlines. The first digits are replaced and the tail stays. |
 | S4 | splits | `"Escribe a ana@gestoria-\nnorte.example si hay dudas."` | The address pattern does not cross a line break, so the end of the domain survives the wrap. |
-| S5 | splits | `"Cuenta: ES91 2100 0418\n4502 0005 1332 gracias"` | Same grouping rule as S2, the newline breaks the run of groups. The tail is caught as a number, the head is not. |
 | S6 | splits | `"Contacto: Ana Ru-\niz de Gestoría"` | A hyphen and a line break inside a surname split it. The first name is replaced, the surname is not a known form. |
 | W1 | words | `"El importe es doscientos euros más IVA."` | Prose numbers are not detected. This is listed under Limits in the README. |
 | W2 | words | `"The fee is twenty euros per month."` | Prose numbers are not detected. |
