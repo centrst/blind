@@ -12,6 +12,8 @@ import { unspaced } from './script.js';
 import type { Kind, Pair } from './types.js';
 import { BlindError } from './errors.js';
 
+/** The longest word of a local part `decompose` reads as one or two mapped names. */
+const DECOMPOSE_MAX = 64;
 /** Draws of an id fake whose letters spell a value the leak check would report, before the last one is kept anyway. */
 const ID_ATTEMPTS = 32;
 
@@ -23,11 +25,12 @@ const EMAIL_IN_URL = /([A-Za-z0-9._+-]+)(@|%40)((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}
  * characters starts, so a long run is read once, or right after an escape
  * (`mailto%3Aops%40...`), whose digits are never part of the address.
  */
-const EMAIL_IN_LINK = new RegExp(`(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9._+%-])(?<!%[0-9A-Fa-f]))${EMAIL_IN_URL.source}`, 'g');
-/** An address that starts right where another ends, through a `+` or `_` (`ana@harlow.example+belen@...`). */
-const EMAIL_AFTER = new RegExp(EMAIL_IN_URL.source, 'y');
-/** An escape of a character a local part holds: `+`, `.`, `-`, `_`. */
-const LOCAL_ESCAPE = /^%(?:2[BbEeDd]|5[Ff])$/;
+const EMAIL_IN_LINK = new RegExp(`(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9._+%-]))${EMAIL_IN_URL.source}`, 'g');
+/** An escape of a character a local part holds: `+`, `.`, `-`, `_`, or a letter or digit (`merc%65r`). */
+const LOCAL_ESCAPE = /^%(?:2[BbEeDd]|5[Ff]|3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa])$/;
+/** The at sign of 0.6.0's address pattern in a link, and the host after it. */
+const LINK_AT = /@|%40/g;
+const HOST_AFTER = /(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/y;
 const ANY_ESCAPE = /^%[0-9A-Fa-f]{2}$/;
 const LOCAL_CHAR = /^[A-Za-z0-9._+-]$/;
 /** A query or fragment field whose value is a secret as a whole: `token=`, `key=`, `secret=`, `code=`, `auth=`. */
@@ -578,6 +581,8 @@ export class Surrogates {
 
   /** "aruiz" or "anaruiz" built from names we already mapped. */
   private decompose(run: string): string | null {
+    // No name or pair of names is this long, and probing every suffix of a long run would cost its length squared.
+    if (run.length > DECOMPOSE_MAX) return null;
     for (let i = 1; i < run.length; i++) {
       const right = this.tokenFake.get(run.slice(i));
       if (!right) continue;
@@ -780,18 +785,8 @@ export class Surrogates {
     const address = (start: number, local: string, sign: string, dom: string): number => {
       const at = start + local.length;
       const end = at + sign.length + dom.length;
-      let first = start;
       // The escapes of local-part characters right before it, and what lies between them, are its own.
-      if (start >= 3 && ANY_ESCAPE.test(s.slice(start - 3, start))) {
-        for (let i = start; i > floor;) {
-          if (i >= 3 && ANY_ESCAPE.test(s.slice(i - 3, i))) {
-            if (!LOCAL_ESCAPE.test(s.slice(i - 3, i))) break;
-            i -= 3;
-            first = i;
-          } else if (LOCAL_CHAR.test(s[i - 1] ?? '')) first = --i;
-          else break;
-        }
-      }
+      let first = start >= 3 && ANY_ESCAPE.test(s.slice(start - 3, start)) ? Surrogates.localStart(s, start, floor) : start;
       // Hits come in order, as do addresses: skip the hits that end before this address.
       while (h < held.length && (held[h] as [number, number, string])[1] <= first) h++;
       let from = first;
@@ -814,19 +809,44 @@ export class Surrogates {
     };
     EMAIL_IN_LINK.lastIndex = 0;
     for (let m = EMAIL_IN_LINK.exec(s); m; m = EMAIL_IN_LINK.exec(s)) {
-      let end = address(m.index, m[1] as string, m[2] as string, m[3] as string);
-      // A second address right after the first's host, through `+` or `_`, is read too, as 0.6.0 did.
-      while (s[end] === '+' || s[end] === '_') {
-        EMAIL_AFTER.lastIndex = end;
-        const n = EMAIL_AFTER.exec(s);
-        if (!n) break;
-        end = address(n.index, n[1] as string, n[2] as string, n[3] as string);
-      }
+      const end = address(m.index, m[1] as string, m[2] as string, m[3] as string);
       EMAIL_IN_LINK.lastIndex = end;
     }
+    // Every address 0.6.0's own pattern reads in the stretch is replaced as 0.6.0 replaced it, where the reading
+    // above left it (`dana%61@...`, `ana.ruiz%37@...`, `100%ana.ruiz@...`, a second one after a `-`), its host with
+    // it. Where that reading took the host into another address (`orteg%61@sns.quorvex.example+ana@...`), the local
+    // part 0.6.0 read before it still gets 0.6.0's fake.
+    const read = new Uint32Array(s.length + 1);
+    for (const p of pieces) read.fill(1, p.start + 1, p.end + 1);
+    for (let i = 1; i <= s.length; i++) read[i] = (read[i] as number) + (read[i - 1] as number);
+    const free = (a: number, b: number): boolean => read[b] === read[a];
+    const fallback: Piece[] = [];
+    let after = 0;
+    for (const [start, local, sign, host] of this.oldAddresses(s, 0, s.length)) {
+      const at = start + local.length;
+      const end = at + sign.length + host.length;
+      // A local part that starts inside an escape of a letter or digit (`dana%61@`, `rui%7A@`) is read with that
+      // escape and the local-part characters before it, decoded, as the rest of the link reads words.
+      const escape = s.slice(start - 1, start + 2);
+      const wide = s[start - 1] === '%' && LOCAL_ESCAPE.test(escape) ? Surrogates.localStart(s, start + 2, after) : start;
+      const first = wide < start && free(wide, start) ? wide : start;
+      const written = s.slice(first, at);
+      if (free(first, end)) {
+        fallback.push({ start: first, end, rep: () => (first < start ? this.linkAddress(written, sign, host, lang) : this.address(local, sign, host, lang)) });
+      } else if (free(first, at)) {
+        fallback.push({ start: first, end: at, rep: () => (first < start ? this.writtenLocal(written, this.localFake(decodeLink(written).text, lang)) : this.localFake(local, lang)) });
+      }
+      after = end;
+    }
+    let f = 0;
     held.forEach(([start, end, host], k) => {
-      if (!dropped.has(k)) pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), host, lang) });
+      if (dropped.has(k)) return;
+      // Hits and fallback addresses come in order: skip the addresses that end before this hit.
+      while (f < fallback.length && (fallback[f] as Piece).end <= start) f++;
+      if (f < fallback.length && (fallback[f] as Piece).start < end) return;
+      pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), host, lang) });
     });
+    pieces.push(...fallback);
     pieces.sort((a, b) => a.start - b.start);
     let out = '';
     let at = 0;
@@ -835,6 +855,33 @@ export class Surrogates {
       at = p.end;
     }
     return out + this.linkWords(s.slice(at));
+  }
+
+  /**
+   * The addresses 0.6.0's own pattern reads in `s` from `from` to `to`, as
+   * start, local part, at sign (`@` or `%40`) and host: the local-part
+   * characters right before an at sign, then a host, as its leftmost matches
+   * found them. Each at sign looks back no further than the last address, so
+   * the stretch is read once.
+   */
+  private oldAddresses(s: string, from: number, to: number): Array<[number, string, string, string]> {
+    const out: Array<[number, string, string, string]> = [];
+    const part = s.slice(from, to);
+    if (!part.includes('@') && !part.includes('%40')) return out;
+    let at = 0;
+    LINK_AT.lastIndex = 0;
+    for (let m = LINK_AT.exec(part); m; m = LINK_AT.exec(part)) {
+      let start = m.index;
+      while (start > at && LOCAL_CHAR.test(part[start - 1] as string)) start--;
+      if (start === m.index) continue;
+      HOST_AFTER.lastIndex = m.index + m[0].length;
+      const host = HOST_AFTER.exec(part);
+      if (!host) continue;
+      out.push([from + start, part.slice(start, m.index), m[0], host[0]]);
+      at = HOST_AFTER.lastIndex;
+      LINK_AT.lastIndex = at;
+    }
+    return out;
   }
 
   /**
@@ -853,15 +900,41 @@ export class Surrogates {
       const host = this.opts.isAllowedHost(dom.toLowerCase()) ? (N.unownableMailbox(fakeLocal, dom) ? dom : this.providerHost(dom)) : this.domain(dom, lang);
       fake = `${fakeLocal}${sign}${host}`;
     }
+    return this.writtenLocal(written, fakeLocal) + fake.slice(fakeLocal.length);
+  }
+
+  /** `fakeLocal` with each separator written as the local part `written` writes the one in its place (`+` as `%2B`). */
+  private writtenLocal(written: string, fakeLocal: string): string {
     const seps = written.match(/%[0-9A-Fa-f]{2}|[^A-Za-z0-9]/g) ?? [];
     let next = 0;
-    const rendered = [...fakeLocal].map((c) => {
+    return [...fakeLocal].map((c) => {
       if (/[A-Za-z0-9]/.test(c)) return c;
       // The separators of a fake local part are its real one's, in order.
       while (next < seps.length && decodeLink(seps[next] as string).text !== c) next++;
       return next < seps.length ? (seps[next++] as string) : c;
     }).join('');
-    return rendered + fake.slice(fakeLocal.length);
+  }
+
+  /**
+   * Where a local part in a link starts that ends at `start`, reading back no
+   * further than `floor`: over local-part characters and escapes of them
+   * (`dana%2Bteam`, `merc%65r`), never over an escape of `:`, `/`, `=`, `&`,
+   * `?` or `#`. A `%` before two hex letters that make no ASCII character
+   * (`100%dana`) is a bare `%`: as 0.6.0 read it, the letters after it belong
+   * to the local part and the `%` ends it.
+   */
+  private static localStart(s: string, start: number, floor: number): number {
+    let first = start;
+    for (let i = start; i > floor;) {
+      if (i >= 3 && ANY_ESCAPE.test(s.slice(i - 3, i))) {
+        if (parseInt(s.slice(i - 2, i), 16) >= 0x80) return i - 2;
+        if (!LOCAL_ESCAPE.test(s.slice(i - 3, i))) break;
+        i -= 3;
+        first = i;
+      } else if (LOCAL_CHAR.test(s[i - 1] ?? '')) first = --i;
+      else break;
+    }
+    return first;
   }
 
   /**

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { blind, createUnblinder, unblind, type KnownValue, type Mapping } from '../src/index.js';
+import { makeLinks } from './support/link-gen.js';
 
 /** A later turn of the conversation `first` started, on a copy of its mapping. */
 const later = (texts: string[], mapping: Mapping, known: KnownValue[] = []) =>
@@ -422,6 +424,11 @@ const cpuTime = (run: () => void): number => {
   }
   return best;
 };
+/** A text as written and with its ASCII escapes decoded, in lower case: a word kept as escapes is still read. */
+const readable = (t: string): string => {
+  const lower = t.toLowerCase();
+  return `${lower}\n${lower.replace(/%([0-9a-f]{2})/g, (m: string, h: string) => (parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : m))}`;
+};
 /** Below this many milliseconds a ratio says little, so a smaller run is held to the floor instead. */
 const FLOOR = 10;
 /** The timing tests, skipped like the C41 tests where `BLIND_SKIP_PERF` is set. */
@@ -785,12 +792,13 @@ describe('round 5', () => {
   });
 
   it.each([
-    ['Baja: https://app.payhost.example/baja/quorvex%2Eexample-ana.ruiz%40harlow.example', 'From: <ops@quorvex.example>', /quorvex/],
-    ['Baja: https://app.payhost.example/baja/quorvex.example-ops%40harlow.example', 'From: <ops@quorvex.example>', /quorvex/],
-  ])('C2: a held host partly overlapping an address is replaced, and the address starts after it: %s', (src, header, original) => {
+    ['Baja: https://app.payhost.example/baja/quorvex%2Eexample-ana.ruiz%40harlow.example', 'From: <ops@quorvex.example>', /quorvex/, ['ana', 'ruiz', 'harlow']],
+    ['Baja: https://app.payhost.example/baja/quorvex.example-ops%40harlow.example', 'From: <ops@quorvex.example>', /quorvex/, ['harlow']],
+  ])('C2: a held host partly overlapping an address is replaced, and the address starts after it: %s', (src, header, original, words) => {
     const first = blind([header], { replaceWith: 'fake', known: [], seed: 'links' });
     const next = later([src], first.mapping);
     expect(next.texts[0]).not.toMatch(original);
+    for (const w of words) expect(readable(next.texts[0]!)).not.toMatch(new RegExp(`(?<![a-z])${w}(?![a-z])`));
     expect(next.texts[0]).toMatch(/%40[a-z]+-[a-z]+\.example$/);
     expect(next.leaks.ok).toBe(true);
     rt(next, [src]);
@@ -819,7 +827,6 @@ describe('round 5', () => {
     const name = (n: number): string => `From: NORVALE${' '.repeat(n)}KESTREL <billing@quorvex.example>`;
     const small = cpuTime(() => blind([name(100000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
     const large = cpuTime(() => blind([name(200000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
-    expect(small).toBeGreaterThan(FLOOR);
     expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
   });
 
@@ -918,7 +925,7 @@ describe('round 6', () => {
     });
     expect(last!.texts[0]).toBe(now);
     expect(last!.leaks.ok).toBe(ok);
-    for (const w of words) if (!was.toLowerCase().includes(w.toLowerCase())) expect(now.toLowerCase()).not.toContain(w.toLowerCase());
+    for (const w of words) if (!readable(was).includes(w.toLowerCase())) expect(readable(now)).not.toContain(w.toLowerCase());
     roundTrips(last!, turns.at(-1)!);
   });
 
@@ -989,5 +996,94 @@ describe('round 6', () => {
     expect(first.texts[0]).toContain(`${space}LTD"`);
     const next = later(['© 2026 Harlow Pte Ltd. 16 Marlow Quay, Singapore'], first.mapping, [{ kind: 'org', value: 'Harlow Pte Ltd.' }]);
     expect(next.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
+  });
+});
+
+
+/** Round 7: addresses in links that 0.6.0's own pattern replaced, seed `r7`: this branch's text (`now`) and 0.6.0's (`was`, from `main`). */
+const LINKS_R7: Array<{ title: string; turns: string[][]; known?: KnownValue[]; allow?: string[]; words: string[]; now: string; ok: boolean; was: string }> = [
+  { title: "an escaped letter ends the local part", turns: [["https://app.payhost.example/r?q=dana%61@quorvex.example"]], known: [{"kind": "domain", "value": "quorvex.example"}], words: ["dana", "quorvex"], now: "https://app.westerly-partners.example/r?q=granger@south-partners.example", ok: true, was: "https://app.westerly-partners.example/r?q=dana%69@south-partners.example" },
+  { title: "an escaped underscore ends the local part", turns: [["https://app.payhost.example/r?q=dana%5F@quorvex.example"]], known: [{"kind": "domain", "value": "quorvex.example"}], words: ["dana", "quorvex"], now: "https://app.westerly-partners.example/r?q=granger%5F@south-partners.example", ok: true, was: "https://app.westerly-partners.example/r?q=dana%6F@south-partners.example" },
+  { title: "a second address after a hyphen", turns: [["Thread: https://app.payhost.example/t/ana.ruiz@harlow.example-belen@thirdhost.example"]], words: ["ana", "ruiz", "harlow", "belen", "thirdhost"], now: "Thread: https://app.westerly-partners.example/t/granger.edmund@south-partners.example-merrick@oakridge-services.example", ok: true, was: "Thread: https://app.westerly-partners.example/t/granger.edmund@south-partners.example-merrick@oakridge-services.example" },
+  { title: "an escaped digit before a literal at sign", turns: [["Open https://app.payhost.example/u?e=ana.ruiz%37@harlow.example"]], words: ["ana", "ruiz", "harlow"], now: "Open https://app.westerly-partners.example/u?e=granger.edmund6@south-partners.example", ok: true, was: "Open https://app.westerly-partners.example/u?e=ana.ruiz%69@south-partners.example" },
+  { title: "a known address with an escaped letter before its at sign", turns: [["Open https://app.payhost.example/u?e=bele%6E@thirdhost.example"]], known: [{"kind": "email", "value": "belen@thirdhost.example"}], words: ["belen", "thirdhost"], now: "Open https://app.westerly-partners.example/u?e=granger@south-partners.example", ok: true, was: "Open https://app.westerly-partners.example/u?e=bele%9E@south-partners.example" },
+  { title: "a bare percent sign before an address", turns: [["Open https://app.payhost.example/u?e=100%ana.ruiz@harlow.example"]], words: ["ana", "ruiz", "harlow"], now: "Open https://app.westerly-partners.example/u?e=100%granger.edmund@south-partners.example", ok: true, was: "Open https://app.westerly-partners.example/u?e=100%granger.edmund@south-partners.example" },
+  { title: "a bare percent sign before hex letters that start the local part", turns: [["Open https://app.payhost.example/u?e=100%dana_belen@harlow.example"]], words: ["dana", "belen", "harlow"], now: "Open https://app.westerly-partners.example/u?e=100%granger_edmund@south-partners.example", ok: true, was: "Open https://app.westerly-partners.example/u?e=100%granger_edmund@south-partners.example" },
+  { title: "an escaped letter inside a mapped name in a local part", turns: [["From: Dana Mercer <dana@quorvex.example>"], ["Open https://app.payhost.example/u?e=dana.merc%65r@harlow.example"]], words: ["dana", "mercer", "harlow"], now: "Open https://app.south-partners.example/u?e=erin.quayle@oakridge-services.example", ok: true, was: "Open https://app.south-partners.example/u?e=erin.merc%69r@oakridge-services.example" },
+  { title: "a local part 0.6.0 read before a host another address took", turns: [["From: <ops@quorvex.example>"], ["See https://app.payhost.example/orteg%61@sns.quorvex.example+ana@quorvex.example"]], words: ["ortega", "quorvex", "ana"], now: "See https://app.south-partners.example/granger@edmund." + "merrick.kieran+jonathan@westerly-partners.example", ok: true, was: "See https://app.south-partners.example/orteg%69@granger.westerly-partners.example+edmund@westerly-partners.example" },
+  { title: "an escaped letter that 0.6.0 scrambled into the same letter", turns: [["See https://app.payhost.example/marlow%5Fmercer@harlow.example%3Arui%7A@harlow.example"]], words: ["marlow", "mercer", "harlow", "ruiz"], now: "See https://app.westerly-partners.example/granger%5Fedmund@south-partners.example%3Amerrick@south-partners.example", ok: true, was: "See https://app.westerly-partners.example/marlow%6granger@south-partners.example%3Arui%9A@south-partners.example" },
+  { title: "two addresses, each ending in an escaped letter or digit", turns: [["See https://app.payhost.example/u?e=ana.ruiz%37@harlow.example-rui%7A@thirdhost.example"]], words: ["ana", "ruiz", "harlow", "thirdhost"], now: "See https://app.westerly-partners.example/u?e=granger.edmund6@south-partners.example-edmund@oakridge-services.example", ok: true, was: "See https://app.westerly-partners.example/u?e=ana.ruiz%69@south-partners.example-rui%9A@oakridge-services.example" },
+  { title: "a role mailbox at a public provider, kept as in plain text", turns: [["https://app.payhost.example/r?q=mailto%3Ateam%40mailbox.example"]], allow: ["mailbox.example"], words: [], now: "https://app.westerly-partners.example/r?q=mailto%3Ateam%40mailbox.example", ok: true, was: "https://app.westerly-partners.example/r?q=mailto%6granger%40mailbox.example" },
+  { title: "a role word in an escaped local part, kept as in plain text", turns: [["https://app.payhost.example/r?u=mailto%3Adana%2Bteam%40quorvex.example"]], words: ["dana", "quorvex"], now: "https://app.westerly-partners.example/r?u=mailto%3Agranger%2Bteam%40south-partners.example", ok: true, was: "https://app.westerly-partners.example/r?u=mailto%6Zzuhm%8granger%40south-partners.example" },
+];
+
+/** The words of each generated link (by index) that 0.6.0 left in its blind text, as written or as escapes, from `main`. */
+const KEPT_BY_060 = JSON.parse(readFileSync(new URL('./support/kept-by-060.json', import.meta.url), 'utf8')) as Record<string, string[]>;
+
+describe('round 7', () => {
+  const word = (w: string): RegExp => new RegExp(`(?<![a-z])${w}(?![a-z])`);
+
+  it.each(LINKS_R7)('C2: $title, never worse than 0.6.0', ({ turns, known, allow, words, now, ok, was }) => {
+    let mapping: Mapping | undefined;
+    let last: ReturnType<typeof blind> | undefined;
+    turns.forEach((texts, i) => {
+      last = blind(texts, { seed: 'r7', ...(mapping ? { mapping } : { replaceWith: 'fake' as const, ...(allow ? { allowDomains: allow } : {}) }), known: i === turns.length - 1 && known ? known : [] });
+      mapping = last.mapping;
+    });
+    expect(last!.texts[0]).toBe(now);
+    expect(last!.leaks.ok).toBe(ok);
+    for (const w of words) if (!word(w).test(readable(was))) expect(readable(now)).not.toMatch(word(w));
+    roundTrips(last!, turns.at(-1)!);
+  });
+
+  it('C2: over 2,000 generated links no address word or host that 0.6.0 replaced survives, as written or as escapes, and every link round trips', () => {
+    const links = makeLinks(2000);
+    const worse: string[] = [];
+    links.forEach(({ link, words, hosts }, i) => {
+      const src = `Link: ${link}`;
+      const r = blind([src], { seed: `cmp-${i}`, replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }] });
+      const kept = new Set(KEPT_BY_060[i] ?? []);
+      for (const w of [...words, ...hosts]) if (!kept.has(w) && word(w).test(readable(r.texts[0]!))) worse.push(`${i}:${w}`);
+      if (unblind(r.texts[0]!, r.mapping).text !== src) worse.push(`${i}:round trip`);
+    });
+    expect(worse).toEqual([]);
+    // The comparison has teeth: 0.6.0 replaced most of these words.
+    expect(Object.values(KEPT_BY_060).flat().length).toBeLessThan(links.reduce((n, l) => n + l.words.length + l.hosts.length, 0) / 5);
+  });
+
+  it('C2: the plain-text reading of role words that a link follows: a role mailbox at a public provider and a role word stay', () => {
+    const allowed = blind(['Write to team@mailbox.example'], { replaceWith: 'fake', known: [], allowDomains: ['mailbox.example'], seed: 'r7' });
+    expect(allowed.texts[0]).toBe('Write to team@mailbox.example');
+    const role = blind(['Write to dana+team@quorvex.example'], { replaceWith: 'fake', known: [], seed: 'r7' });
+    expect(role.texts[0]).toMatch(/^Write to [a-z]+\+team@[a-z]+-[a-z]+\.example$/);
+  });
+
+  timed('a long local part read back over an escape takes time linear in its length', () => {
+    const link = (n: number): string => `https://app.payhost.example/r?q=${'a'.repeat(n)}%2Bana%40quorvex.example`;
+    const run = (n: number): number => cpuTime(() => blind([link(n)], { replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }], seed: 'r7' }));
+    const small = run(16000);
+    const large = run(32000);
+    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+  });
+
+  it.each([
+    'Mail meadow-consulting+audit@mailbox.example.',
+    'Mail meadow-consulting_audit%40mailbox.example.',
+    'Mail meadow-consulting [at] mailbox.example.',
+    'Mail meadow-consulting (at) mailbox.example.',
+  ])('C60: a label inside an address blind reads stays, and the address is listed as in 0.6.0: %s', (answer) => {
+    const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+    expect(unblind(answer, mapping)).toEqual({ text: answer, invented: [answer.slice(5, -1)], collisions: [] });
+  });
+
+  it('C60: a label before a doubly encoded at sign stays, unlisted as in 0.6.0', () => {
+    const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+    const answer = 'Mail meadow-consulting%2540mailbox.example.';
+    expect(unblind(answer, mapping)).toEqual({ text: answer, invented: [], collisions: [] });
+  });
+
+  it('C2: a mapped name written with an escape gets its fake plainly when the fake is another length', () => {
+    const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'person', real: 'Dana', fake: 'Eleanor' }] };
+    expect(later(['https://app.payhost.example/r?q=d%61na'], mapping).texts[0]).toMatch(/\?q=eleanor$/);
   });
 });

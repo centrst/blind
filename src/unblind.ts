@@ -192,8 +192,10 @@ function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
     forms.set(titleWords(fake).replaceAll('-', ' '), { fake, form: null });
   }
   const alts = [...forms.keys()].sort((a, b) => b.length - a.length).map((f) => esc(f).replaceAll('-', '[-\u2011]'));
-  // Never beside an at sign, written or encoded (`meadow-consulting%40mailbox.example` is an address).
-  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?<!${AT_SRC})(?:${alts.join('|')})(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}]|${AT_SRC})`, 'gu');
+  // Never beside an at sign, written or encoded once or more (`meadow-consulting%40mailbox.example`, `%2540`):
+  // that is an address. A label inside any address `emailSpans` reads is dropped in `candidates`.
+  const at = String.raw`(?:${AT_SRC}|%(?:25)+40)`;
+  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?<!${at})(?:${alts.join('|')})(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}]|${at})`, 'gu');
   return (text) => {
     // How many characters links cover before each place, worked out on the first match, so each match costs the same.
     let covered: Uint32Array | undefined;
@@ -264,7 +266,15 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     if (prep.log.knows(text.slice(start, end))) continue;
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
-  const labels = prep.findLabels(text);
+  // A label inside an address, in any spelling blind reads (`meadow-consulting+audit@...`, `[at]`), is part of it:
+  // the address stays and is listed below.
+  const addresses = emailSpans(text);
+  const inAddress = new Uint32Array(text.length + 1);
+  if (addresses.length) {
+    for (const a of addresses) inAddress.fill(1, a.start + 1, a.end + 1);
+    for (let i = 1; i <= text.length; i++) inAddress[i] = (inAddress[i] as number) + (inAddress[i - 1] as number);
+  }
+  const labels = prep.findLabels(text).filter(([start, end]) => !addresses.length || inAddress[end] === inAddress[start]);
   // Pairs come in order and do not overlap: a pair whose fake holds a label and is longer (`River Meadow-Consulting`)
   // is that pair, not the label.
   const pairs = out.filter((c) => c.what === 'pair');
@@ -294,7 +304,7 @@ function candidates(text: string, prep: Prepared): Candidate[] {
       out.push({ ...at(m.index, m.index + m[0].length), what: 'invented', kind: 'person', priority: 99 });
     }
   }
-  for (const s of emailSpans(text)) {
+  for (const s of addresses) {
     if (prep.log.knows(text.slice(s.start, s.end))) continue;
     // An address inside a fake URL belongs to that URL.
     if (pairSpans.some((p) => s.start < p.end && p.start < s.end)) continue;
