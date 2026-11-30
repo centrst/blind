@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { blind, createUnblinder, unblind, type KnownValue, type Mapping } from '../src/index.js';
-import { makeLinks } from './support/link-gen.js';
+import { linksFingerprint, LINK_OPTIONS, makeLinks, wordLeft } from './support/link-gen.js';
 
 /** A later turn of the conversation `first` started, on a copy of its mapping. */
 const later = (texts: string[], mapping: Mapping, known: KnownValue[] = []) =>
@@ -1017,8 +1017,12 @@ const LINKS_R7: Array<{ title: string; turns: string[][]; known?: KnownValue[]; 
   { title: "a role word in an escaped local part, kept as in plain text", turns: [["https://app.payhost.example/r?u=mailto%3Adana%2Bteam%40quorvex.example"]], words: ["dana", "quorvex"], now: "https://app.westerly-partners.example/r?u=mailto%3Agranger%2Bteam%40south-partners.example", ok: true, was: "https://app.westerly-partners.example/r?u=mailto%6Zzuhm%8granger%40south-partners.example" },
 ];
 
-/** The words of each generated link (by index) that 0.6.0 left in its blind text, as written or as escapes, from `main`. */
-const KEPT_BY_060 = JSON.parse(readFileSync(new URL('./support/kept-by-060.json', import.meta.url), 'utf8')) as Record<string, string[]>;
+/**
+ * The words of each generated link (by index) that 0.6.0 left in its blind
+ * text, as written or as escapes, with a fingerprint of the links they were
+ * read from. `pnpm kept-by-060` rebuilds it from a 0.6.0 build (TESTING.md).
+ */
+const KEPT_BY_060 = JSON.parse(readFileSync(new URL('./support/kept-by-060.json', import.meta.url), 'utf8')) as { fingerprint: string; links: number; kept: Record<string, string[]> };
 
 describe('round 7', () => {
   const word = (w: string): RegExp => new RegExp(`(?<![a-z])${w}(?![a-z])`);
@@ -1038,17 +1042,28 @@ describe('round 7', () => {
 
   it('C2: over 2,000 generated links no address word or host that 0.6.0 replaced survives, as written or as escapes, and every link round trips', () => {
     const links = makeLinks(2000);
+    // A fixture built from other links is refused: rebuild it with `pnpm kept-by-060`.
+    expect(KEPT_BY_060.fingerprint).toBe(linksFingerprint(links));
+    expect(KEPT_BY_060.links).toBe(links.length);
     const worse: string[] = [];
+    let total = 0;
+    let left = 0;
     links.forEach(({ link, words, hosts }, i) => {
       const src = `Link: ${link}`;
-      const r = blind([src], { seed: `cmp-${i}`, replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }] });
-      const kept = new Set(KEPT_BY_060[i] ?? []);
-      for (const w of [...words, ...hosts]) if (!kept.has(w) && word(w).test(readable(r.texts[0]!))) worse.push(`${i}:${w}`);
+      const r = blind([src], LINK_OPTIONS(i));
+      const kept = new Set(KEPT_BY_060.kept[i] ?? []);
+      for (const w of [...words, ...hosts]) {
+        total++;
+        if (!wordLeft(r.texts[0]!, w)) continue;
+        left++;
+        if (!kept.has(w)) worse.push(`${i}:${w}`);
+      }
       if (unblind(r.texts[0]!, r.mapping).text !== src) worse.push(`${i}:round trip`);
     });
     expect(worse).toEqual([]);
-    // The comparison has teeth: 0.6.0 replaced most of these words.
-    expect(Object.values(KEPT_BY_060).flat().length).toBeLessThan(links.reduce((n, l) => n + l.words.length + l.hosts.length, 0) / 5);
+    // The comparison has teeth: this branch replaces nearly all of these words, and fewer stay than under 0.6.0.
+    expect(left).toBeLessThan(total / 10);
+    expect(left).toBeLessThanOrEqual(Object.values(KEPT_BY_060.kept).flat().length);
   });
 
   it('C2: the plain-text reading of role words that a link follows: a role mailbox at a public provider and a role word stay', () => {
@@ -1085,5 +1100,99 @@ describe('round 7', () => {
   it('C2: a mapped name written with an escape gets its fake plainly when the fake is another length', () => {
     const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'person', real: 'Dana', fake: 'Eleanor' }] };
     expect(later(['https://app.payhost.example/r?q=d%61na'], mapping).texts[0]).toMatch(/\?q=eleanor$/);
+  });
+});
+
+
+/** `parts` joined by at signs: a chained address such as `x@harlow.example.dana@...` written whole would read to the fixture lint as a host outside `.example`. */
+const at = (...parts: string[]): string => parts.join('@');
+
+/** Round 8: links this branch read worse than 0.6.0 in round 7: this branch's text (`now`) and 0.6.0's (`was`, from `main`). */
+const LINKS_R8: Array<{ title: string; seed: string; turns: string[][]; known?: KnownValue[]; allow?: string[]; words: string[]; now: string; ok: boolean; was: string; wasOk: boolean }> = [
+  { title: "a two-letter mapped name as a local part at a public provider", seed: "r6", turns: [["Dr. Ab Quenby wrote. https://app.payhost.example/r?q=mailto%3Aab%40mailbox.example"]], known: [{"kind": "person", "value": "Ab Quenby"}], allow: ["mailbox.example"], words: ["ab", "quenby"], now: "Dr. Rupert Atherton wrote. https://app.south-works.example/r?q=mailto%3Arupert%40mailbox.example", ok: true, was: "Dr. Rupert Atherton wrote. https://app.south-works.example/r?q=mailto%8rrupert%40mailbox.example", wasOk: true },
+  { title: "a chained address after an escaped underscore", seed: "r7", turns: [[at("Thread: https://app.payhost.example/t?to=ana%5F", "cedar.example", "thirdhost.example_belen.ortega", "fourth.example")]], words: ["ana", "cedar", "thirdhost", "belen", "ortega", "fourth"], now: at("Thread: https://app.westerly-partners.example/t?to=granger%5F", "edmund.merrick", "south-partners.example_kieran.jonathan", "oakridge-services.example"), ok: true, was: at("Thread: https://app.westerly-partners.example/t?to=ana%6F", "south-partners.example", "granger.edmund_merrick.kieran", "oakridge-services.example"), wasOk: true },
+  { title: "a chained address after an escaped digit", seed: "r7", turns: [[at("Open https://app.payhost.example/u?e=ana.ruiz%37", "harlow.example.dana", "thirdhost.example_belen.ortega", "fourth.example")]], words: ["ana", "ruiz", "harlow", "dana", "thirdhost", "belen", "ortega", "fourth"], now: at("Open https://app.westerly-partners.example/u?e=granger.edmund6", "merrick.kieran.jonathan", "south-partners.example_erin.wesley", "oakridge-services.example"), ok: true, was: at("Open https://app.westerly-partners.example/u?e=ana.ruiz%69", "granger.south-partners.example", "edmund.merrick_kieran.jonathan", "oakridge-services.example"), wasOk: true },
+  { title: "a chain of three addresses after a hyphen", seed: "r7", turns: [[at("See https://app.payhost.example/t/x", "harlow.example-b", "cedar.example", "thirdhost.example_belen.ortega", "fourth.example")]], words: ["harlow", "cedar", "thirdhost", "belen", "ortega", "fourth"], now: at("See https://app.westerly-partners.example/t/x", "south-partners.example-b", "granger.edmund", "oakridge-services.example_merrick.kieran", "south-design.example"), ok: true, was: at("See https://app.westerly-partners.example/t/x", "south-partners.example-b", "oakridge-services.example", "granger.edmund_merrick.kieran", "south-design.example"), wasOk: true },
+  { title: "a known address at the end of a chain", seed: "r7", turns: [[at("Thread: https://app.payhost.example/t?to=ana%5F", "cedar.example", "thirdhost.example_belen.ortega", "fourth.example")]], known: [{"kind": "email", "value": at("belen.ortega", "fourth.example")}], words: ["ana", "cedar", "thirdhost", "belen", "ortega", "fourth"], now: at("Thread: https://app.westerly-partners.example/t?to=granger%5F", "edmund.merrick", "south-partners.example_kieran.jonathan", "oakridge-services.example"), ok: true, was: at("Thread: https://app.westerly-partners.example/t?to=ana%6F", "south-partners.example", "granger.edmund_merrick.kieran", "oakridge-services.example"), wasOk: true },
+  { title: "a known role mailbox after a hyphen", seed: "r7", turns: [[at("Open https://app.payhost.example/u?e=x", "harlow.example-team", "mailbox.example")]], known: [{"kind": "email", "value": at("team", "mailbox.example")}], allow: ["mailbox.example"], words: ["harlow", "team"], now: at("Open https://app.westerly-partners.example/u?e=x", "south-partners.example-granger", "mailbox.example"), ok: true, was: at("Open https://app.westerly-partners.example/u?e=x", "south-partners.example-team", "mailbox.example"), wasOk: false },
+  { title: "a known role mailbox after a bare percent sign", seed: "r7", turns: [[at("Open https://app.payhost.example/u?e=100%team", "mailbox.example")]], known: [{"kind": "email", "value": at("team", "mailbox.example")}], allow: ["mailbox.example"], words: ["team"], now: at("Open https://app.westerly-partners.example/u?e=100%granger", "mailbox.example"), ok: true, was: at("Open https://app.westerly-partners.example/u?e=100%team", "mailbox.example"), wasOk: false },
+  { title: "a mapped name before an escaped letter", seed: "r7", turns: [[at("From: Dana Mercer <dana", "quorvex.example>")], ["Find: https://app.payhost.example/find?name=Mercer%7A&x=1"]], words: ["mercer"], now: "Find: https://app.south-partners.example/find?name=Quayle%7A&x=1", ok: true, was: "Find: https://app.south-partners.example/find?name=Quayle%7A&x=1", wasOk: true },
+  { title: "a mapped name before an escaped letter in an encoded address", seed: "r7", turns: [[at("From: Dana Mercer <dana", "quorvex.example>")], ["See https://app.payhost.example/-dana.mercer%7A%40harl%6Fw%2Eexample+/x"]], words: ["dana", "mercer", "harlow"], now: "See https://app.south-partners.example/-erin.quayle%7A%40ozzu%6Fw%2Ehmurald+/x", ok: true, was: "See https://app.south-partners.example/-erin.quayle%7A%69zuhm%6Fw%8Raldwnyw+/x", wasOk: true },
+  { title: "a mapped name between escapes", seed: "r7", turns: [[at("From: Dana Mercer <dana", "quorvex.example>")], ["See https://app.payhost.example/r?q=a%26Dana%61"]], words: ["dana"], now: "See https://app.south-partners.example/r?q=a%26Erin%61", ok: true, was: "See https://app.south-partners.example/r?q=a%69Zuhm%61", wasOk: true },
+  { title: "escapes inside a local part read back to another address", seed: "r7", turns: [["See https://app.payhost.example/u/ops%40zenmail.test.%41%69nf%6f%2B%40harlow.example"]], words: ["zenmail", "harlow"], now: "See https://app.westerly-partners.example/u/granger%40clinica-sur.example.edmund%2B%40oakridge-services.example", ok: true, was: "See https://app.westerly-partners.example/u/granger%40clinica-sur.example.%41%69nf%6f%6B%40oakridge-services.example", wasOk: true },
+];
+
+describe('round 8', () => {
+  const meadow: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+
+  it.each(LINKS_R8)('C2: $title, never worse than 0.6.0', ({ seed, turns, known, allow, words, now, ok, was, wasOk }) => {
+    let mapping: Mapping | undefined;
+    let last: ReturnType<typeof blind> | undefined;
+    turns.forEach((texts, i) => {
+      last = blind(texts, { seed, ...(mapping ? { mapping } : { replaceWith: 'fake' as const, ...(allow ? { allowDomains: allow } : {}) }), known: i === turns.length - 1 && known ? known : [] });
+      mapping = last.mapping;
+    });
+    expect(last!.texts[0]).toBe(now);
+    expect(last!.leaks.ok).toBe(ok);
+    // Withheld only where 0.6.0 withheld too.
+    if (!ok) expect(wasOk).toBe(false);
+    for (const w of words) if (!wordLeft(was, w)) expect(wordLeft(now, w)).toBe(false);
+    roundTrips(last!, turns.at(-1)!);
+  });
+
+  it('C22/C60: a stream holds back a label while the spaces after it may still lead to a written-out at sign', () => {
+    const head = `${'Read this invented entry '.repeat(30)}meadow-consulting${' '.repeat(200)}`;
+    const answer = `${head}[at] mailbox.example.`;
+    const whole = unblind(answer, meadow);
+    expect(whole).toEqual({ text: answer, invented: [`meadow-consulting${' '.repeat(200)}[at] mailbox.example`], collisions: [] });
+    const u = createUnblinder(meadow);
+    const out = u.push(head) + u.push('[at] mailbox.example.');
+    const end = u.end();
+    expect(out + end.text).toBe(whole.text);
+    expect(end.invented).toEqual(whole.invented);
+    // And at every cut inside the run of spaces and the at sign.
+    for (let i = head.length - 220; i < answer.length; i++) {
+      const v = createUnblinder(meadow);
+      const piece = v.push(answer.slice(0, i)) + v.push(answer.slice(i));
+      const e = v.end();
+      expect(piece + e.text).toBe(whole.text);
+      expect(e.invented).toEqual(whole.invented);
+    }
+  });
+
+  it.each([
+    ['a full-width at sign after a plus', 'Mail meadow-consulting+audit\uff20mailbox.example.'],
+    ['a full-width at sign', 'Mail meadow-consulting\uff20mailbox.example.'],
+    ['a zero-width space in the host', 'Mail meadow-consulting+audit@mail\u200bbox.example.'],
+  ])('C60: a label inside an address blind reads after folding is kept, and the address listed: %s', (_name, answer) => {
+    // 0.6.0 kept each of these answers as written, with nothing listed: it did not read them as addresses.
+    expect(unblind(answer, meadow)).toEqual({ text: answer, invented: [answer.slice(5, -1)], collisions: [] });
+  });
+
+  it('C2: an address 0.6.0 read from inside an escape keeps the escape whole, so the link still decodes', () => {
+    const src = 'See https://app.payhost.example/u/ops%40@harlow.example';
+    const r = blind([src], { replaceWith: 'fake', known: [], seed: 'r8' });
+    // 0.6.0 wrote `ops%47@kestrel-partners.example`: the escape's digits were taken as the local part and changed.
+    expect(r.texts[0]).toBe('See https://app.north-consulting.example/u/ops%40@kestrel-partners.example');
+    expect(() => decodeURIComponent(r.texts[0]!)).not.toThrow();
+    roundTrips(r, [src]);
+  });
+
+  it('C36: a link of 125,000 short addresses is read without an engine error', () => {
+    // Each address 0.6.0's pattern reads from inside an escape becomes one piece. With a host under `.example`, as the
+    // fixture lint asks, 125,000 of them pass the default text limit, so this test lifts it.
+    const link = `https://app.payhost.example/r?q=${'%61@b.example'.repeat(125000)}`;
+    const r = blind([link], { replaceWith: 'fake', known: [], seed: 'r8', maxTextLength: Infinity });
+    expect(r.leaks.ok).toBe(true);
+    expect(r.texts[0]).not.toContain('@b.example');
+  });
+
+  it('C1/C60: blind draws again a host label the input writes with a non-breaking hyphen', () => {
+    const src = ['From: Dana Mercer <dana@northwind.example>', 'The westerly\u2011works parts came too.'];
+    const r = blind(src, { replaceWith: 'fake', known: [], seed: 'org-domain' });
+    expect(r.mapping.pairs.find((p) => p.kind === 'domain' && p.real === 'northwind.example')!.fake).not.toBe('westerly-works.example');
+    expect(r.texts[1]).toBe(src[1]);
+    expect(r.collisions).toEqual([]);
+    roundTrips(r, src);
   });
 });

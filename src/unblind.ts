@@ -254,8 +254,34 @@ export function labelCollisions(outputs: readonly string[], hosts: Iterable<stri
   return [...out].sort((a, b) => a - b).map((index) => ({ kind: 'domain', index }));
 }
 
+/**
+ * The addresses blind reads in `text`, read as blind reads text (look-alikes
+ * folded, so a full-width at sign is one, and hidden characters taken out),
+ * each mapped back to `text`.
+ */
+function addressSpans(text: string): Span[] {
+  const read = detectionText(foldLookalikes(text));
+  if (!read.start || !read.end) return emailSpans(read.text);
+  const { start, end } = read;
+  return emailSpans(read.text).map((s) => ({ ...s, start: start[s.start] as number, end: end[s.end - 1] as number }));
+}
+
+/** A run of spaces or tabs, the only whitespace a written-out address (`x [at] mailbox.example`) holds. */
+const BLANK = /[ \t]/;
+const LOCAL_END = /[A-Za-z0-9._%+-]/;
+/**
+ * Whether `rest`, what follows a run of spaces after a local-part character,
+ * may still turn that word into a written-out address: nothing yet, an at sign
+ * or a bracket, `at` or `arroba` as a word, or the start of one of them that
+ * the text has not finished (`ar` at the end).
+ */
+function addressAhead(rest: string, atEnd: boolean): boolean {
+  if (rest === '' || /^[[(@]/.test(rest) || /^(?:at|arroba)(?![\p{L}\p{N}])/iu.test(rest)) return true;
+  return atEnd && rest.length < 6 && ('arroba'.startsWith(rest.toLowerCase()) || 'at'.startsWith(rest.toLowerCase()));
+}
+
 /** Every span unblind might rewrite in `text`, before overlaps are resolved. */
-function candidates(text: string, prep: Prepared): Candidate[] {
+function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findLabels(text)): Candidate[] {
   const out: Candidate[] = [];
   const at = (start: number, end: number, outerStart = start, outerEnd = end): Pick<Candidate, 'start' | 'end' | 'outerStart' | 'outerEnd'> => ({ start, end, outerStart, outerEnd });
   for (const [start, end] of prep.findPairs(text)) {
@@ -266,15 +292,16 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     if (prep.log.knows(text.slice(start, end))) continue;
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
-  // A label inside an address, in any spelling blind reads (`meadow-consulting+audit@...`, `[at]`), is part of it:
-  // the address stays and is listed below.
-  const addresses = emailSpans(text);
+  // A label inside an address, in any spelling blind reads (`meadow-consulting+audit@...`, `[at]`, a full-width at
+  // sign, a hidden character in the host), is part of it: the address stays and is listed below. Blind's own
+  // reading of the text is needed only where a label is found; elsewhere the addresses are read as written.
+  const addresses = found.length ? addressSpans(text) : emailSpans(text);
   const inAddress = new Uint32Array(text.length + 1);
   if (addresses.length) {
     for (const a of addresses) inAddress.fill(1, a.start + 1, a.end + 1);
     for (let i = 1; i <= text.length; i++) inAddress[i] = (inAddress[i] as number) + (inAddress[i - 1] as number);
   }
-  const labels = prep.findLabels(text).filter(([start, end]) => !addresses.length || inAddress[end] === inAddress[start]);
+  const labels = found.filter(([start, end]) => !addresses.length || inAddress[end] === inAddress[start]);
   // Pairs come in order and do not overlap: a pair whose fake holds a label and is longer (`River Meadow-Consulting`)
   // is that pair, not the label.
   const pairs = out.filter((c) => c.what === 'pair');
@@ -492,13 +519,32 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       // A cut reads the held-back tail again, so it waits until the stream holds a few tails' worth.
       if (pending.length < CUT_AFTER * prep.holdback) return '';
       const last = pending.length - prep.holdback;
-      const spans = candidates(pending, prep);
+      const found = prep.findLabels(pending);
+      const spans = candidates(pending, prep, found);
       // Nor does a label found there, one the candidates dropped included, so a piece reads the labels the whole answer does.
-      const labels = prep.findLabels(pending).map(([outerStart, outerEnd]) => ({ outerStart, outerEnd }));
-      // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross.
+      const labels = found.map(([outerStart, outerEnd]) => ({ outerStart, outerEnd }));
+      // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross,
+      // and not in a run of spaces after a word that what comes after the run may still make an address
+      // (`meadow-consulting   [at] ...`). Such a run is held back while it lasts: its length bounds the hold, and the
+      // text limit bounds that. Each run is read once, so the search costs the length of the text.
       let c = last;
+      let runFrom = -1;
+      let runTo = -1;
+      let runHeld = false;
       for (; c > 0; c--) {
-        if (!/\s/.test(pending[c] as string)) continue;
+        const ch = pending[c] as string;
+        if (!/\s/.test(ch)) continue;
+        if (BLANK.test(ch)) {
+          if (!(runFrom <= c && c < runTo)) {
+            runTo = c;
+            while (runTo < pending.length && BLANK.test(pending[runTo] as string)) runTo++;
+            runFrom = c;
+            while (runFrom > 0 && BLANK.test(pending[runFrom - 1] as string)) runFrom--;
+            const rest = pending.slice(runTo, runTo + 8);
+            runHeld = LOCAL_END.test(pending[runFrom - 1] ?? '') && addressAhead(rest, runTo + rest.length === pending.length);
+          }
+          if (runHeld) continue;
+        }
         if (!spans.some((s) => s.outerStart < c && c < s.outerEnd) && !labels.some((s) => s.outerStart < c && c < s.outerEnd)) break;
       }
       if (c === 0) return '';

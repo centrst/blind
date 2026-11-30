@@ -1,9 +1,11 @@
 /**
- * Generated links for the round-7 comparison with Blind 0.6.0 in
+ * Generated links for the comparison with Blind 0.6.0 in
  * `test/consumer-regressions.test.ts`: addresses with escaped letters and
- * separators, held hosts and the separators `+ _ - %` between them, from a
- * fixed sequence, so the same seed gives the same links. Every value is
- * invented and every host is under `.example`.
+ * separators, held hosts, the separators `+ _ - %` between them, and chains
+ * of addresses where one starts on another's host (`ana@cedar.example@...`),
+ * from a fixed sequence, so the same seed gives the same links. Every value is
+ * invented and every host is under `.example`. `scripts/kept-by-060.ts`
+ * rebuilds `kept-by-060.json` from them.
  */
 export interface GeneratedLink {
   link: string;
@@ -17,7 +19,8 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
   let seed = seed0;
   const next = (k: number): number => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 16) % k;
   const pick = <T>(xs: readonly T[]): T => xs[next(xs.length)] as T;
-  const NAMES = ['ana', 'ruiz', 'belen', 'ortega', 'dana', 'mercer', 'rosa', 'vidal', 'ines', 'marlow'];
+  // No word of the fake host lists (`vidal` is one), so a fake host never reads as a word left in place.
+  const NAMES = ['ana', 'ruiz', 'belen', 'ortega', 'dana', 'mercer', 'rosa', 'quillon', 'ines', 'marlow'];
   const HOSTS = ['harlow.example', 'thirdhost.example', 'quorvex.example', 'sns.quorvex.example'];
   const JOIN = ['.', '_', '+', '-', '%2E', '%2B', '%5F', '%2D'];
   const SEP = ['/', '?q=', '&e=', '%2F', '-', '+', '_', '%3A', '=', '%20', '100%'];
@@ -43,8 +46,37 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
       const host = pick(HOSTS);
       hosts.push(host.split('.').at(-2) as string);
       path += written.join(pick(JOIN)) + (next(3) === 0 ? '%40' : '@') + host;
+      if (next(5) === 0) {
+        // A chain: another at sign and host right after, then another address after `_`, `-` or `+`.
+        const second = pick(HOSTS);
+        const third = pick(HOSTS);
+        const local = [pick(NAMES), pick(NAMES)];
+        words.push(...local);
+        hosts.push(second.split('.').at(-2) as string, third.split('.').at(-2) as string);
+        path += `@${second}${pick(['_', '-', '+'])}${local.join('.')}@${third}`;
+      }
     }
     links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)] });
   }
   return links;
+}
+
+/** Whether `word` is left in `out` as a word of its own, as written or with its ASCII escapes decoded, in any letter case. */
+export function wordLeft(out: string, word: string): boolean {
+  const re = new RegExp(`(?<![a-z])${word}(?![a-z])`);
+  const lower = out.toLowerCase();
+  return re.test(lower) || re.test(lower.replace(/%([0-9a-f]{2})/g, (m: string, h: string) => (parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : m)));
+}
+
+/** The options each generated link is blinded with, the same for 0.6.0 and for this branch. */
+export const LINK_OPTIONS = (i: number) => ({ seed: `cmp-${i}`, replaceWith: 'fake' as const, known: [{ kind: 'domain' as const, value: 'quorvex.example' }] });
+
+/** A short fingerprint of the generated links (FNV-1a over their text), so a fixture built from other links is refused. */
+export function linksFingerprint(links: readonly GeneratedLink[]): string {
+  let h = 0x811c9dc5;
+  for (const { link } of links) {
+    for (let i = 0; i < link.length; i++) h = Math.imul(h ^ link.charCodeAt(i), 0x01000193) >>> 0;
+    h = Math.imul(h ^ 10, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
 }

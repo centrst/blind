@@ -541,7 +541,8 @@ export class Surrogates {
       const name = r.pick(domainNames);
       const label = lang === 'es' ? `${noun}-${name}` : `${name}-${noun}`;
       const d = `${label}.example`;
-      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.inInput(label)) return this.take(d);
+      // With a non-breaking hyphen (U+2011) the label is the same word to unblind.
+      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.inInput(label) && !this.inInput(label.replace('-', '\u2011'))) return this.take(d);
     }
     return this.take(`${this.syllables().toLowerCase()}-${this.used.size}.example`);
   }
@@ -609,7 +610,9 @@ export class Surrogates {
         return f;
       }
       const l = run.toLowerCase();
-      if (N.ROLE_WORDS.has(l) || (/^[a-z]{1,2}$/.test(l))) return run;
+      if (N.ROLE_WORDS.has(l)) return run;
+      // One or two letters are an initial, kept, unless they are a name the mapping holds (`Ab` of `Ab Quenby`).
+      if (/^[a-z]{1,2}$/.test(l) && !this.tokenFake.has(nameKey(l))) return run;
       return this.localWord(l, lang, again);
     });
   }
@@ -822,19 +825,38 @@ export class Surrogates {
     const free = (a: number, b: number): boolean => read[b] === read[a];
     const fallback: Piece[] = [];
     let after = 0;
+    let next = 0;
     for (const [start, local, sign, host] of this.oldAddresses(s, 0, s.length)) {
       const at = start + local.length;
       const end = at + sign.length + host.length;
-      // A local part that starts inside an escape of a letter or digit (`dana%61@`, `rui%7A@`) is read with that
-      // escape and the local-part characters before it, decoded, as the rest of the link reads words.
-      const escape = s.slice(start - 1, start + 2);
-      const wide = s[start - 1] === '%' && LOCAL_ESCAPE.test(escape) ? Surrogates.localStart(s, start + 2, after) : start;
-      const first = wide < start && free(wide, start) ? wide : start;
+      // A piece that covers the start of the local part (`cedar.example@thirdhost.example_belen.ortega@...`, read as
+      // one address above) leaves the rest of it: the address starts after that piece. Pieces come in order.
+      while (next < pieces.length && (pieces[next] as Piece).end <= start) next++;
+      let first = start;
+      for (let k = next; k < pieces.length && (pieces[k] as Piece).start < at; k++) first = Math.max(first, (pieces[k] as Piece).end);
+      if (first >= at) {
+        // The whole local part is another piece's (`harlow.example@sns...` read as one address above): the host
+        // 0.6.0 read after it still gets its fake.
+        if (free(at, end)) fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+        after = end;
+        continue;
+      }
+      if (first === start && s[start - 1] === '%' && ANY_ESCAPE.test(s.slice(start - 1, start + 2))) {
+        // A local part that starts inside an escape of a letter or digit (`dana%61@`, `rui%7A@`) is read with that
+        // escape and the local-part characters before it, decoded, as the rest of the link reads words. Inside any
+        // other escape (`%2B`, `%40`) it starts after it, so the escape is never split and still decodes.
+        const wide = LOCAL_ESCAPE.test(s.slice(start - 1, start + 2)) ? Surrogates.localStart(s, start + 2, after) : start;
+        first = wide < start && free(wide, start) ? wide : start + 2;
+      }
       const written = s.slice(first, at);
-      if (free(first, end)) {
-        fallback.push({ start: first, end, rep: () => (first < start ? this.linkAddress(written, sign, host, lang) : this.address(local, sign, host, lang)) });
+      if (!/[A-Za-z0-9]/.test(written)) {
+        // Nothing of the local part is left to replace: the host still gets its fake.
+        if (free(at, end)) fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+      } else if (free(first, end)) {
+        // The same reading as an address found above, the known-address check included.
+        fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang) });
       } else if (free(first, at)) {
-        fallback.push({ start: first, end: at, rep: () => (first < start ? this.writtenLocal(written, this.localFake(decodeLink(written).text, lang)) : this.localFake(local, lang)) });
+        fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.localFake(decodeLink(written).text, lang)) });
       }
       after = end;
     }
@@ -846,7 +868,7 @@ export class Surrogates {
       if (f < fallback.length && (fallback[f] as Piece).start < end) return;
       pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), host, lang) });
     });
-    pieces.push(...fallback);
+    for (const p of fallback) pieces.push(p);
     pieces.sort((a, b) => a.start - b.start);
     let out = '';
     let at = 0;
@@ -895,7 +917,8 @@ export class Surrogates {
     const local = decodeLink(written).text;
     let fake = this.address(local, sign, dom, lang);
     let fakeLocal = fake.slice(0, fake.lastIndexOf(sign));
-    if (fakeLocal === local && this.opts.heldEmails?.has(`${local}@${dom}`.toLowerCase())) {
+    // The leak check reads the address without the separators before its first letter or digit (`-team@`).
+    if (fakeLocal === local && this.opts.heldEmails?.has(`${local.replace(/^[^A-Za-z0-9]+/, '')}@${dom}`.toLowerCase())) {
       fakeLocal = local.replace(/\p{L}[\p{L}\p{M}]*|\d+/gu, (run) => (/\d/.test(run) ? this.digitsLike(run, false) : this.localWord(run.toLowerCase(), lang)));
       const host = this.opts.isAllowedHost(dom.toLowerCase()) ? (N.unownableMailbox(fakeLocal, dom) ? dom : this.providerHost(dom)) : this.domain(dom, lang);
       fake = `${fakeLocal}${sign}${host}`;
@@ -961,14 +984,19 @@ export class Surrogates {
     // the escape kept: what reaches the blind text is never more than 0.6.0 let through.
     s = s.replace(/[A-Za-z0-9]{6,}/g, (tok, at: number) => {
       if (s[at - 1] !== '%' || !this.scrambled(tok)) return tok;
-      // A mapped name after an escape of a character that is no letter or digit (`%20Mercer`) gets its fake
-      // below instead; after an escaped letter or digit (`%41Mercer`) it is scrambled, as 0.6.0 did.
+      // A mapped name right after an escape of a character that is no letter or digit (`%20Mercer`) is left for the
+      // run reading below, which gives it its fake; after an escaped letter or digit (`%41Mercer`) the six or more
+      // characters are scrambled, as 0.6.0 scrambled them.
       const escaped = String.fromCharCode(parseInt(s.slice(at, at + 2), 16));
       if (!/[A-Za-z0-9]/.test(escaped) && this.tokenFake.has(nameKey(tok.slice(2)))) return tok;
       return tok.slice(0, 2) + this.digitsLike(tok.slice(2), false);
     });
     return s.replace(LINK_RUN, (run) => {
       if (!run.includes('%')) return run.replace(LINK_WORD, (w) => this.linkWord(w));
+      // Read as written, between its escapes, as 0.6.0 read it: a mapped name beside an escaped letter
+      // (`Mercer%7A`, `Dana%61`) gets its fake, which the decoded word (`Mercerz`) would not give it.
+      const raw = run.replace(/%[0-9A-Fa-f]{2}|[^%]+/g, (part) => (part.startsWith('%') ? part : part.replace(LINK_WORD, (w) => (this.tokenFake.has(nameKey(w)) ? this.linkWord(w) : w))));
+      if (raw !== run) return raw;
       const dec = decodeLink(run);
       const out = dec.text.replace(LINK_WORD, (w) => this.linkWord(w));
       if (out === dec.text) return run;

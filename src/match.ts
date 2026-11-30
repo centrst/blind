@@ -29,7 +29,7 @@ export function spacedAtoms(s: string): string[] {
   for (const part of s.split(/(\s+)/)) {
     if (!part) continue;
     if (/^\s/.test(part)) out.push(String.raw`\s+`);
-    else out.push(...literalAtoms(part));
+    else for (const atom of literalAtoms(part)) out.push(atom);
   }
   return out;
 }

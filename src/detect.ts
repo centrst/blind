@@ -464,7 +464,7 @@ export const idDetector: Detector = {
       const [s, e] = [m.index, m.index + m[0].length];
       if (!/\d/.test(m[0]) || !technical(text, s, e)) continue;
       tech.push([s, e]);
-      if (skuAt(text, s, e)) out.push(...typedInSku(text, s, e));
+      if (skuAt(text, s, e)) for (const span of typedInSku(text, s, e)) out.push(span);
     }
     const digitsInTech = insideOf(tech);
     for (const m of text.matchAll(ID_DIGITS_RE)) {

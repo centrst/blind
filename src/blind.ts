@@ -457,7 +457,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     });
 
   // The known values follow the ones found in the texts, in the order the pairs have.
-  originals.push(...knownOriginals);
+  for (const o of knownOriginals) originals.push(o);
 
   const amountSpans = active.map((spans) => spans.filter((s) => s.kind === 'amount'));
   const amountOccs = amountSpans.map((spans) => spans.map((s) => s.meta as AmountOcc));
