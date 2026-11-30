@@ -1,7 +1,8 @@
 import { detectAmounts, formatNumber, parseNumber, type AmountOcc } from './amounts.js';
 import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
-import { emailSpans, resolveSpans } from './detect.js';
+import { emailHost, emailSpans, resolveSpans, urlHost } from './detect.js';
 import { foldLookalikes } from './fold.js';
+import { ORDINARY_LABELS } from './names.js';
 import { PLACEHOLDER_RE } from './replace.js';
 import { esc, fakeFinder, FLEX_MIN, flexFinder, flexKey, flexRestore, literalFinder } from './match.js';
 import { PairLog } from './pairlog.js';
@@ -121,10 +122,38 @@ function prepare(mapping: Mapping): Prepared {
 /** A label of a substitute host blind draws: two or more words of letters joined by hyphens (`north-consulting`). */
 const DRAWN_LABEL = /^\p{L}{2,}(?:-\p{L}{2,})+$/u;
 const titleWords = (label: string): string => label.split('-').map(title).join('-');
-const sentence = (label: string): string => title(label.slice(0, 1)) + label.slice(1).toLowerCase();
+const sentence = (label: string): string => title(label.slice(0, 1)) + label.slice(1);
+/** A link, inside which no label is read: a label there is part of a path or a host. */
+const LINK = /(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+/** The label of the registrable part of `host`: `northwind` of `mail.northwind.co.uk`. */
+const labelOf = (host: string): string => splitHost(host.toLowerCase().replace(/\.$/, '')).reg.split('.')[0] ?? '';
+/** The host of a pair's real value, when it has one: a domain, the host of an address or of a link. */
+function hostOf(p: Pair): string | undefined {
+  return p.kind === 'domain' ? p.real : p.kind === 'email' ? emailHost(p.real) : p.kind === 'url' ? urlHost(p.real) : undefined;
+}
 
 /** A substitute host's label found alone in a text: where, what it gives back (null: stays and is listed), and the pair that holds it. */
 type LabelHit = [start: number, end: number, back: string | null, index: number];
+
+/** The labels blind drew for hosts in `pairs`, each with its real label (null when that is ambiguous) and the first pair that holds it. */
+function drawnLabels(pairs: readonly Pair[]): Map<string, { real: string | null; index: number }> {
+  const reals = new Set(pairs.map((p) => p.real.toLowerCase()));
+  // Every label of every real host: a drawn label that is one names that host too (`westerly-works.test`).
+  const realLabels = new Set(pairs.flatMap((p) => hostOf(p)?.toLowerCase().split('.') ?? []));
+  const otherFakes = new Set(pairs.filter((p) => p.kind !== 'domain').map((p) => p.fake.toLowerCase()));
+  const labels = new Map<string, { real: string | null; index: number }>();
+  pairs.forEach((p, index) => {
+    if (p.kind !== 'domain') return;
+    const fake = labelOf(p.fake);
+    const real = labelOf(p.real);
+    if (!DRAWN_LABEL.test(fake) || ORDINARY_LABELS.has(fake) || otherFakes.has(fake) || !real || real === fake) return;
+    const had = labels.get(fake);
+    const ambiguous = reals.has(fake) || reals.has(fake.replaceAll('-', ' ')) || realLabels.has(fake);
+    if (had === undefined) labels.set(fake, { real: ambiguous ? null : real, index });
+    else if (had.real !== real) had.real = null;
+  });
+  return labels;
+}
 
 /**
  * Where a substitute domain's label is written alone, as a word of its own
@@ -134,62 +163,68 @@ type LabelHit = [start: number, end: number, back: string | null, index: number]
  *
  * Only a label blind draws counts (two words or more joined by a hyphen, from
  * its own lists), never a one-word label, which may be an ordinary word
- * (#72), and only with its hyphen: `North Consulting` and `north consulting`
- * are ordinary prose and stay, unlisted. It comes back in the four forms a
- * reply writes it in, each in the real label's letters: as blind wrote it
+ * (#72), and only with its hyphen, which may be a non-breaking one (U+2011):
+ * `North Consulting` and `north consulting` are ordinary prose and stay,
+ * unlisted. It is found in exactly four forms, letter for letter, and comes
+ * back in the same form of the real label: as blind wrote it
  * (`north-consulting` to `site-audit`), in sentence case (`Site-audit`), with
  * each word capitalised (`Site-Audit`) and in capitals (`SITE-AUDIT`). Any
- * other letter case (`north-Consulting`) stays and is listed. So does every
- * form of a label two real domains share, or one some real value of the
- * mapping is written as, since the reply may then mean that value. The first
- * pair with a label decides it, as for every other fake. Placeholders have no
- * labels.
+ * other letter case stays, unlisted. Every form of a label two real domains
+ * share, or one a real value of the mapping is written as or a real host has
+ * as a label, stays and is listed, since the reply may mean that value. A
+ * label is a word of its own between spaces, punctuation and Markdown marks
+ * (`_north-consulting_`), never inside a longer word, an address, a host or
+ * a link. The first pair with a label decides it, as for every other fake.
+ * Placeholders have no labels.
  */
 function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
-  const labelOf = (host: string): string => (splitHost(host.toLowerCase().replace(/\.$/, '')).reg.split('.')[0] ?? '');
-  const reals = new Set(pairs.map((p) => p.real.toLowerCase()));
-  const labels = new Map<string, { real: string | null; index: number }>();
-  pairs.forEach((p, index) => {
-    if (p.kind !== 'domain') return;
-    const fake = labelOf(p.fake);
-    const real = labelOf(p.real);
-    if (!DRAWN_LABEL.test(fake) || !real || real === fake) return;
-    const had = labels.get(fake);
-    if (had === undefined) labels.set(fake, { real: reals.has(fake) || reals.has(fake.replaceAll('-', ' ')) ? null : real, index });
-    else if (had.real !== real) had.real = null;
-  });
+  const labels = drawnLabels(pairs);
   if (labels.size === 0) return () => [];
-  const forms = [...labels.keys()].sort((a, b) => b.length - a.length).map(esc);
-  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}_.@-])(?:${forms.join('|')})(?![\p{L}\p{N}\p{M}_@-]|\.[\p{L}\p{N}])`, 'giu');
-  return (text) => [...text.matchAll(re)].map((m): LabelHit => {
-    const lit = m[0];
-    const fake = lit.toLowerCase();
-    const { real, index } = labels.get(fake)!;
-    let back: string | null = null;
-    if (real) {
-      if (lit === fake) back = real;
-      else if (lit === sentence(fake)) back = sentence(real);
-      else if (lit === titleWords(fake)) back = titleWords(real);
-      else if (lit === fake.toUpperCase()) back = real.toUpperCase();
+  const forms = new Map<string, { fake: string; form: (l: string) => string }>();
+  const shapes = [(l: string) => l, sentence, titleWords, (l: string) => l.toUpperCase()];
+  for (const fake of labels.keys()) for (const form of shapes) if (!forms.has(form(fake))) forms.set(form(fake), { fake, form });
+  const alts = [...forms.keys()].sort((a, b) => b.length - a.length).map((f) => esc(f).replaceAll('-', '[-\u2011]'));
+  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?:${alts.join('|')})(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}])`, 'gu');
+  return (text) => {
+    const links = [...text.matchAll(LINK)].map((m): [number, number] => [m.index, m.index + m[0].length]);
+    const out: LabelHit[] = [];
+    for (const m of text.matchAll(re)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (links.some(([a, b]) => a <= start && end <= b)) continue;
+      const { fake, form } = forms.get(m[0].replaceAll('\u2011', '-')) as { fake: string; form: (l: string) => string };
+      const { real, index } = labels.get(fake) as { real: string | null; index: number };
+      const hyphen = m[0].includes('\u2011') ? '\u2011' : '-';
+      out.push([start, end, real === null ? null : form(real).replaceAll('-', hyphen), index]);
     }
-    return [m.index, m.index + lit.length, back, index];
-  });
+    return out;
+  };
 }
 
 /**
- * The domain pairs whose label unblind would give back in one of `texts`,
- * blind copies made with `mapping`, by kind and index: an input text wrote
- * the label of an earlier turn's host (`westerly-works`), so that text would
- * not come back as written. `blind` lists them in `collisions`.
+ * The domain pairs of `mapping` a text of this call puts at risk, by kind and
+ * index. `outputs` are the blind copies: one that writes a host's label where
+ * unblind would give it back would not come back as written. `inputs` are the
+ * texts as given: one that writes a held label as part of another host
+ * (`https://westerly-works.test/`) makes the label name that host too.
+ * `blind` lists them in `collisions`.
  */
-export function labelCollisions(texts: readonly string[], mapping: Mapping): Collision[] {
+export function labelCollisions(outputs: readonly string[], inputs: readonly string[], mapping: Mapping): Collision[] {
   if ((mapping.replaceWith ?? 'fake') === 'placeholder' || !mapping.pairs.some((p) => p.kind === 'domain')) return [];
-  const find = domainLabels(mapping.pairs);
-  if (!texts.some((t) => find(t).some(([, , back]) => back !== null))) return [];
-  const prep = prepare(mapping);
+  const labels = drawnLabels(mapping.pairs);
+  if (labels.size === 0) return [];
   const out = new Set<number>();
-  for (const text of texts) {
-    for (const c of resolveSpans(candidates(text, prep))) if (c.what === 'label') out.add(c.index);
+  const lowered = inputs.map((t) => t.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+  for (const [fake, { index }] of labels) {
+    const inHost = new RegExp(String.raw`(?<![a-z0-9\-])${esc(fake)}(?![a-z0-9\-])(?=\.[a-z0-9])|(?<=[a-z0-9\-]\.)${esc(fake)}(?![a-z0-9\-])`);
+    if (lowered.some((t) => t.includes(fake) && inHost.test(t))) out.add(index);
+  }
+  const find = domainLabels(mapping.pairs);
+  if (outputs.some((t) => find(t).some(([, , back]) => back !== null))) {
+    const prep = prepare(mapping);
+    for (const text of outputs) {
+      for (const c of resolveSpans(candidates(text, prep))) if (c.what === 'label') out.add(c.index);
+    }
   }
   return [...out].sort((a, b) => a - b).map((index) => ({ kind: 'domain', index }));
 }
@@ -207,7 +242,7 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
   for (const [start, end, real, index] of prep.findLabels(text)) {
-    out.push({ ...at(start, end), ...(real === null ? { what: 'invented' as const } : { what: 'label' as const, real, index }), kind: 'domain', priority: 97 });
+    out.push({ ...at(start, end), ...(real === null ? { what: 'invented' as const } : { what: 'label' as const, real, index }), kind: 'domain', priority: 102 });
   }
   const pairSpans = out.filter((c) => c.what === 'pair');
   if (prep.mode === 'placeholder') {

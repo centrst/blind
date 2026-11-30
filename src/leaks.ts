@@ -59,6 +59,8 @@ export interface LeakInput {
 
 const norm = (s: string): string => skeleton(foldLookalikes(s)).text;
 const WORD = /[\p{L}\p{N}_]/u;
+/** Whether a value of `kind`, as `norm` writes it, counts only as a whole word: a name always, anything else under five characters. */
+const wholeWordOf = (kind: Kind, n: string): boolean => kind === 'person' || n.length < 5;
 
 /** Every occurrence of a plain deny entry, including overlapping copies. */
 function* occurrences(hay: string, needle: string): Generator<number> {
@@ -197,7 +199,7 @@ function prepare(all: Original[], deny: string[]): Prepared {
     // A known value of two characters or more is checked as given, in any case.
     const known = o.known === true && ([...n].length >= 2 || exact !== undefined);
     if (short && !known && !namePart && !(n.length > 0 && [...n].every(unspaced))) continue;
-    const w: WordValue = { rule: 'word', kind: o.kind, n, wholeWord: o.kind === 'person' || n.length < 5, capitalised: namePart && short && !known, exact, cased: o.cased === true };
+    const w: WordValue = { rule: 'word', kind: o.kind, n, wholeWord: wholeWordOf(o.kind, n), capitalised: namePart && short && !known, exact, cased: o.cased === true };
     const rule = `${w.kind}|${w.wholeWord ? 'word' : ''}|${w.capitalised ? 'cap' : ''}|${w.exact ?? ''}|${n}`;
     const same = rules.get(rule);
     if (same?.rule === 'word') {
@@ -224,6 +226,33 @@ function prepare(all: Original[], deny: string[]): Prepared {
     }
   }
   return out;
+}
+
+/**
+ * Where the leak check finds any of `hosts` in `text`, by the rule it reports
+ * a `domain` original under: the accent-free, lower-case form, anywhere in the
+ * text from five characters on (`pre-quorvex.example`), as a whole word below.
+ * Offsets are in `text`. Where two overlap the one that starts first wins, and
+ * at one start the longest. Built once; each text costs its length.
+ */
+export function hostFinder(hosts: Iterable<string>): (text: string) => Array<[number, number]> {
+  const values = [...new Set([...hosts].map((h) => norm(h).trim()).filter(Boolean))];
+  if (values.length === 0) return () => [];
+  const find = literalIndex(values);
+  return (text) => {
+    const sk = skeleton(foldLookalikes(text));
+    const hay = sk.text;
+    const at = (i: number): number => sk.from[i] ?? i;
+    const all: Array<[number, number]> = [];
+    for (const [index, offsets] of find(hay)) {
+      const n = values[index] as string;
+      for (const i of offsets) if (hasEdges(hay, n, i, wholeWordOf('domain', n))) all.push([at(i), at(i + n.length - 1) + 1]);
+    }
+    all.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const out: Array<[number, number]> = [];
+    for (const r of all) if (!out.length || r[0] >= (out[out.length - 1] as [number, number])[1]) out.push(r);
+    return out;
+  };
 }
 
 function scan(input: LeakInput, prep: Prepared): LeakReport {

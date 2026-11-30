@@ -315,26 +315,11 @@ export const IBAN_LENGTHS: Record<string, number> = {
 export const ORG_SUFFIX = /(?<![\s,])(?:,[ \t]*|[ \t]+)(?:S\.?L\.?U?\.?|S\.?A\.?|S\.?L\.?P\.?|Inc\.?|L\.?L\.?C\.?|Ltd\.?|Limited|GmbH|Corp\.?|B\.?V\.?)$/i;
 
 /**
- * Legal forms as companies write them, three letters or more, in their own
- * letter case: never a word of a person's name. A two-letter form (`SA`,
- * `AG`) and a Title-case `Inc` or `Corp` without its dot are left out, since
- * people are called that (`Marta Sau`, `Ada Ag`). Each is also taken in lower
- * case, as a `known` value given in lower case writes it (`quorvex ltd`).
+ * Host labels the lists can draw that are ordinary words of their language
+ * (`centro-sur`, a region): blind never draws them, and unblind never gives
+ * one back, since a reply may mean the word.
  */
-const COMPANY_SPELLINGS = [
-  'Ltd', 'Ltd.', 'LTD', 'LTD.', 'Limited', 'LIMITED', 'LLC', 'L.L.C.', 'LLP', 'Inc.', 'INC', 'INC.', 'GmbH', 'GMBH',
-  'PLC', 'Plc', 'Corp.', 'CORP', 'CORP.', 'Pte', 'Pte.', 'PTE', 'PTE.',
-];
-const LEGAL_WORDS = new Set([...COMPANY_SPELLINGS, ...COMPANY_SPELLINGS.filter((w) => !/^(?:INC|CORP)$/.test(w)).map((w) => w.toLowerCase())]);
-
-/** Whether `word` is a legal form a company writes (`Ltd`, `LTD.`, `GmbH`, `Pte`), which is never a word of a person's name. */
-export const legalForm = (word: string): boolean => LEGAL_WORDS.has(word.trim());
-
-/** Two-letter and three-letter legal forms that end a company's name only when written in capitals. */
-const LEGAL_CAPITALS = new Set(['SA', 'SL', 'BV', 'AG', 'SAU', 'SLU']);
-
-/** Whether `word`, the last word of a sender name, makes it a company: a legal form, or a short one in capitals (`SA`, `AG`). */
-export const legalEnding = (word: string): boolean => legalForm(word) || LEGAL_CAPITALS.has(word.trim());
+export const ORDINARY_LABELS: ReadonlySet<string> = new Set(['centro-norte', 'centro-sur']);
 
 /** The at sign, or the ways mail gets it encoded: %40 and HTML entities. */
 export const AT_SRC = String.raw`(?:@|%40|&#0*64;|&#x0*40;|&commat;)`;

@@ -1,11 +1,11 @@
 import { AmountPlan, amountKey, detectPercents, freeAmountFake, parseNumber, type AmountOcc } from './amounts.js';
 import { dateKey, freeDateFake, shiftOcc, type DateOcc } from './dates.js';
-import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost, withoutLegalForms } from './detect.js';
+import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
 import { detectionText, foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import type { IdMeta } from './ids.js';
 import { TextLanguage, type Lang } from './language.js';
 import { checkLeaks, denyDomains, shortTextLeaks, type Original } from './leaks.js';
-import { DEFAULT_ALLOW_DOMAINS, legalForm, ORG_SUFFIX, PARTICLES } from './names.js';
+import { DEFAULT_ALLOW_DOMAINS, ORG_SUFFIX, PARTICLES } from './names.js';
 import { Rng } from './prng.js';
 import { gluedPrefixBefore, unspaced } from './script.js';
 import { checkMapping, collisions, KINDS } from './mapping.js';
@@ -66,31 +66,6 @@ function joinNames(spans: Span[], text: string): Span[] {
       gap.trim().split(/[ \t]+/).every((w) => w === '' || (PARTICLES.has(w.toLowerCase()) && !CONJUNCTIONS.has(w.toLowerCase())));
     if (last && joinable) out[out.length - 1] = { ...last, end: s.end, meta: last.meta === s.meta ? last.meta : undefined };
     else out.push(s);
-  }
-  return out;
-}
-
-/**
- * The person words of `pairs` that an earlier version learned from a company
- * sender written in capitals (`"QUORVEX LTD" <...>`): a legal form the
- * mapping holds as a person both in capitals and in another letter case
- * (`LTD` and `Ltd`), as that version wrote every such word. Looked for, every
- * later `Ltd.` would be a name. A legal form held in one case only (`Pte`,
- * listed as a person) is someone's name and is looked for as before.
- */
-function legacyLegalForms(pairs: readonly Pair[]): Set<string> {
-  const spellings = new Map<string, Set<string>>();
-  for (const p of pairs) {
-    if (p.kind !== 'person') continue;
-    const key = p.real.toLowerCase();
-    if (!spellings.has(key)) spellings.set(key, new Set());
-    spellings.get(key)!.add(p.real);
-  }
-  const out = new Set<string>();
-  for (const forms of spellings.values()) {
-    const all = [...forms];
-    // `INC` and `Inc`: the capitals are a legal form; the other case is how that version wrote it in Title case.
-    if (all.some((f) => f === f.toUpperCase() && legalForm(f)) && all.some((f) => f !== f.toUpperCase())) for (const f of all) out.add(f);
   }
   return out;
 }
@@ -230,14 +205,11 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const unenforced = checkKnown(opts.known ?? []);
   const given: KnownValue[] = [...(opts.known ?? [])];
   const carried: KnownValue[] = [];
-  const legacy = legacyLegalForms(prev?.pairs ?? []);
   for (const p of prev?.pairs ?? []) {
     const kind = CARRIED[p.kind];
     // A kept kind's value from an earlier pair (a host of a replaced address) stays as written, so it is not looked for.
     // Nor is a value blind could write a pair for and cannot look for: the one letter of a name given with an
     // initial, what a caller's detector marked. Refused like a caller's entry, it would end the conversation.
-    // Nor is a legal form an earlier version learned as a person word from a company sender in capitals.
-    if (p.kind === 'person' && legacy.has(p.real)) continue;
     if (kind && !keep.has(p.kind) && !(kind === 'domain' && isAllowedHost(p.real)) && !knownFault({ kind, value: p.real })) carried.push({ kind, value: p.real });
   }
   const known: KnownValue[] = [...given, ...carried];
@@ -387,7 +359,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     // its words, which every surviving copy of the full name contains, so one leak is one hit.
     // A stop word or particle among them counts as written or in capitals, and only when the name writes it capitalised, and so does a one-letter part.
     // A two-letter part counts in lower case too, where the text's language does not write it as a word.
-    const toks = k.kind === 'person' ? withoutLegalForms(personTokens(k.value)).filter((tok) => knownPart(tok) || !stopWordValue(tok)) : [];
+    const toks = k.kind === 'person' ? personTokens(k.value).filter((tok) => knownPart(tok) || !stopWordValue(tok)) : [];
     if (k.kind === 'person' && toks.length > 0 && personTokens(k.value).length > 1) {
       for (const tok of toks) {
         // A one-letter part ("J." of "J. Orvane") is checked as its letter, as written or in capitals.
@@ -754,7 +726,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     });
   }
   // A host label of an earlier turn that a text writes would come back as the real label (see `labelCollisions`).
-  const labels = guard('blind', 'looking for host labels', () => labelCollisions(outTexts, mapping));
+  const labels = guard('blind', 'looking for host labels', () => labelCollisions(outTexts, texts, mapping));
   const shared = collisions(mapping);
   const listed = new Set(shared.map((c) => c.index));
   const reported = [...shared];

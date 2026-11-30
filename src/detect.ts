@@ -7,7 +7,7 @@ import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, s
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
 import { literalPresence } from './literal-index.js';
 import { TextLanguage } from './language.js';
-import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, legalEnding, legalForm, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
+import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
 import { BlindError, isBlindErrorKind, type BlindErrorKind } from './errors.js';
 
@@ -105,18 +105,24 @@ const ORG_WORD = new RegExp(
   'u',
 );
 
-/** Whether a sender name has a company word or a legal suffix (`Clínica Foxglove`, `Quorvex Ltd`). */
-const orgWords = (display: string): boolean => ORG_WORD.test(display) || UNCASED_ORG.test(display);
+/** Legal forms that end a company's name written in capitals (`QUORVEX LTD`), which `ORG_WORD` reads only in their own case. */
+const SHOUTED_LEGAL = new Set(['LTD', 'LTD.', 'LLC', 'LLP', 'INC', 'INC.', 'GMBH', 'PLC', 'CORP', 'CORP.', 'PTE', 'PTE.', 'LIMITED']);
 
 /**
- * Whether a sender name of two words or more ends in a legal form as a company
- * writes it (see `legalEnding`), so `QUORVEX LTD` and `HARLOW PTE` are
- * companies as `Quorvex Ltd` is.
+ * Whether a sender name of two words or more, written entirely in capitals,
+ * ends in a legal form: `QUORVEX LTD` is a company as `Quorvex Ltd` is.
  */
-const legalDisplay = (display: string): boolean => {
+function shoutedOrg(display: string): boolean {
   const words = personTokens(display);
-  return words.length > 1 && legalEnding(words.at(-1) as string);
-};
+  return words.length > 1 && display === display.toUpperCase() && display !== display.toLowerCase() && SHOUTED_LEGAL.has(words.at(-1) as string);
+}
+
+/**
+ * The `meta` of a company `shoutedOrg` found: the same call finds its name
+ * again in any letter case (`Norvale`, `norvale`), since the leak check counts
+ * those copies.
+ */
+export const SHOUTED_ORG = Object.freeze({ shouted: true });
 
 /** Reads address spans without looking for the display names beside them. */
 export function emailSpans(text: string): Span[] {
@@ -158,12 +164,13 @@ export const emailDetector: Detector = {
           const words = personTokens(display).filter((word) => !PARTICLES.has(word));
           if (words.length < 2 || !words.every((word) => mailbox.includes(skeleton(word).text)) || !personRun(display)) continue;
         }
-        const named = orgWords(display);
-        const kind = named || legalDisplay(display) ? 'org' : 'person';
-        // At a public provider a company word names the provider's own team. A sender that is a company only by
-        // its legal ending (`"QUORVEX PTE" <billing@gmail.com>`) is someone's company, and is replaced.
-        if (ctx.isAllowedHost(host) && (named || (kind === 'person' && (personTokens(display).length < 2 || !personRun(display))))) continue;
-        out.push({ start: s, end: e, kind, priority: PRIORITY.displayName });
+        const named = ORG_WORD.test(display) || UNCASED_ORG.test(display);
+        const shouted = !named && shoutedOrg(display);
+        const kind = named || shouted ? 'org' : 'person';
+        // At a public provider a company word names the provider's own team. A sender in capitals that is a
+        // company only by its legal ending (`"QUORVEX PTE" <billing@gmail.com>`) is someone's company, and is replaced.
+        if (ctx.isAllowedHost(host) && (named || (!shouted && (personTokens(display).length < 2 || !personRun(display))))) continue;
+        out.push({ start: s, end: e, kind, priority: PRIORITY.displayName, ...(shouted ? { meta: SHOUTED_ORG } : {}) });
       }
     }
     return out;
@@ -977,16 +984,6 @@ export function personTokens(value: string): string[] {
 }
 
 /**
- * The words of a name without its legal forms (`Ltd` of `Quorvex Ltd` given
- * as a person): a legal form is never a person word. A value made only of
- * legal forms keeps them, since the caller gave it as it is.
- */
-export function withoutLegalForms(toks: string[]): string[] {
-  const kept = toks.filter((t) => !legalForm(t));
-  return kept.length ? kept : toks;
-}
-
-/**
  * The words of a person's name that the leak check looks for alone. A particle
  * is not one, and neither is a word the name writes in lower case between two
  * capitalised ones: the `from` of `Anna from Notion` joins the name as `de`
@@ -994,7 +991,7 @@ export function withoutLegalForms(toks: string[]): string[] {
  * starts or ends the name (`Dana mercer`, `dana mercer`) stays one.
  */
 export function nameWords(value: string): string[] {
-  const toks = withoutLegalForms(personTokens(value));
+  const toks = personTokens(value);
   const capital = toks.map((t) => /^\p{Lu}/u.test(t));
   const firstCapital = capital.indexOf(true);
   const lastCapital = capital.lastIndexOf(true);
@@ -1016,8 +1013,6 @@ export function personForms(value: string): string[] {
       if (parts.length === 1 && form.length < 3 && !(form.length === 2 && unspaced(form[0]))) continue;
       // A stop word alone ("Hola" of "Hola Smith") is found as written or in capitals: see `knownParts`.
       if (parts.length === 1 && toks.length > 1 && NAME_STOP.has(form.toLowerCase())) continue;
-      // A legal form alone (`Ltd` of `Quorvex Ltd`) is never a person word: see `withoutLegalForms`.
-      if (parts.length === 1 && legalForm(form) && !toks.every(legalForm)) continue;
       forms.add(form);
     }
   }
@@ -1409,7 +1404,7 @@ export function nameTokens(names: string[]): string[] {
   for (const name of names) {
     for (const raw of name.split(/\s+/u)) {
       const tok = raw.replace(EDGE_PUNCT, '');
-      if (NAME_TOKEN.test(tok) && !NAME_STOP.has(tok.toLowerCase()) && !legalForm(tok) && !(raw.includes(`${tok}.`) && legalForm(`${tok}.`))) out.add(tok);
+      if (NAME_TOKEN.test(tok) && !NAME_STOP.has(tok.toLowerCase())) out.add(tok);
     }
   }
   return [...out];
@@ -1624,7 +1619,15 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
     return [name, name.replace(ORG_SUFFIX, '').trim()];
   })))]
     .filter((o) => o.length >= 4 && (/\p{Lu}/u.test(o) || UNCASED_ORG.test(o)));
-  const uncasedOrgs = knownDetector(orgs.filter((value) => UNCASED_ORG.test(value)).map((value) => ({ kind: 'org', value })));
+  // A company in capitals found by its legal ending is found again in any letter case, as a script without case is.
+  // So is its name without the legal forms it ends in (`NORVALE` of `NORVALE PTE. LTD.`), which the leak check counts too.
+  const shouted = firstPass.flatMap((spans, ti) => spans.filter((s) => s.meta === SHOUTED_ORG).flatMap((s) => {
+    const name = (texts[ti] as string).slice(s.start, s.end).trim();
+    const words = personTokens(name);
+    while (words.length > 1 && SHOUTED_LEGAL.has(words.at(-1) as string)) words.pop();
+    return [name, words.join(' ')];
+  }));
+  const uncasedOrgs = knownDetector([...orgs.filter((value) => UNCASED_ORG.test(value)), ...shouted].map((value) => ({ kind: 'org', value })));
   const found = firstPass.map((spans, ti) => {
     const text = texts[ti] as string;
     const named = bareMentions(text, tokens, spans, PRIORITY.mention);

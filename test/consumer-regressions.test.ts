@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { blind, createUnblinder, unblind, type KnownValue, type Mapping } from '../src/index.js';
-import { nameWords, withoutLegalForms } from '../src/detect.js';
 
 /** A later turn of the conversation `first` started, on a copy of its mapping. */
 const later = (texts: string[], mapping: Mapping, known: KnownValue[] = []) =>
@@ -26,7 +25,6 @@ const OLD_CAPITALS: Mapping = {
 describe('a company sender written in capitals (#80)', () => {
   it.each([
     '"QUORVEX LTD" <billing@quorvex.example>',
-    '"Quorvex LTD" <billing@quorvex.example>',
     'QUORVEX LTD <billing@quorvex.example>',
     '"NORVALE TRADING GMBH" <rechnung@norvale.example>',
     '"HARLOW PTE" <accounts@harlow.example>',
@@ -49,25 +47,30 @@ describe('a company sender written in capitals (#80)', () => {
     roundTrips(next, src);
   });
 
-  it('C21: a mapping from an earlier version that holds a legal form as a person word is taken, and the legal form is not looked for', () => {
-    const src = ['© 2026 Harlow Pte Ltd. 16 Marlow Quay, Singapore', 'Thanks, Quorvex. LTD stays.'];
-    const next = later(src, OLD_CAPITALS, [{ kind: 'org', value: 'Harlow Pte Ltd.' }]);
+  it('C21: a mapping from an earlier version that holds a legal form as a person word is taken, and the legal form is still looked for', () => {
+    const src = ['Thanks, Quorvex. LTD stays.'];
+    const next = later(src, OLD_CAPITALS);
     expect(next.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
-    expect(next.texts[1]).toBe('Thanks, Holloway. LTD stays.');
+    expect(next.texts[0]).toBe('Thanks, Holloway. MERCER stays.');
     // Every earlier pair stays, so an answer that writes an earlier fake still comes back.
     expect(next.mapping.pairs.slice(0, OLD_CAPITALS.pairs.length)).toEqual(OLD_CAPITALS.pairs);
     roundTrips(next, src);
   });
 
-  it('C3: a legal form in a known person is not a person word: it stays as written there and elsewhere, with no pair and no hit', () => {
+  it('C3: every word of a known person is a person word, a legal form included, as the caller gave it', () => {
     const src = ['Thanks from Quorvex Ltd.', 'Registered as a private Ltd. in 2019, LTD for short.'];
     const r = blind(src, { replaceWith: 'fake', known: [{ kind: 'person', value: 'quorvex ltd' }], seed: 'capitals' });
-    expect(people(r.mapping)).toEqual(['Quorvex']);
-    expect(r.texts[0]).toMatch(/^Thanks from \p{Lu}\p{Ll}+ Ltd\.$/u);
-    expect(r.texts[0]).not.toMatch(/Quorvex/i);
-    expect(r.texts[1]).toBe(src[1]);
+    expect(people(r.mapping)).toEqual(expect.arrayContaining(['Quorvex', 'Ltd', 'LTD']));
+    expect(r.texts.join('\n')).not.toMatch(/Quorvex|Ltd/i);
     expect(r.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
     roundTrips(r, src);
+  });
+
+  it('C2: a sender in mixed case ending in a legal form in capitals is read as before, a person', () => {
+    const r = blind(['"Quorvex LTD" <billing@quorvex.example>'], { replaceWith: 'fake', known: [], seed: 'capitals' });
+    expect(people(r.mapping)).toContain('Quorvex');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, ['"Quorvex LTD" <billing@quorvex.example>']);
   });
 
   it('C3: a known person made only of a legal form is still replaced, as the caller gave it', () => {
@@ -162,10 +165,10 @@ describe('a substitute host label written alone (#37)', () => {
     expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
   });
 
-  it('C60: the label with its hyphen in another letter case stays and is listed in invented', () => {
+  it('C60: the label with its hyphen in another letter case stays and is not listed', () => {
     const odd = audit.replace(/-(\w)/, (_m, c: string) => `-${c.toUpperCase()}`);
     const answer = `the ${odd} team`;
-    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [odd], collisions: [] });
+    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
   });
 
   it('C60: leaves a label inside a longer word or address alone', () => {
@@ -316,20 +319,16 @@ describe('legal forms that are also names (#80, round 2)', () => {
     roundTrips(next, src);
   });
 
-  it('C21: an earlier version\'s INC and Inc person pairs are not looked for', () => {
+  it('C21: an earlier version\'s INC and Inc person pairs are looked for as any carried name', () => {
     const old: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'person', real: 'INC', fake: 'WHEELER' }, { kind: 'person', real: 'Inc', fake: 'Wheeler' }] };
-    const src = ['Quorvex Holdings Inc. sent it. Harlow Inc. too.'];
+    const src = ['Harlow Inc. wrote too.'];
     const next = later(src, old);
-    expect(next.texts[0]).toMatch(/ Inc\. sent it\./);
+    expect(next.texts[0]).toBe('Harlow Wheeler. wrote too.');
     expect(next.leaks.ok).toBe(true);
     roundTrips(next, src);
   });
 
-  it('C3: a known person made only of a legal form is looked for by the leak check, and its words are kept', () => {
-    expect(withoutLegalForms(['LTD'])).toEqual(['LTD']);
-    expect(withoutLegalForms(['Quorvex', 'Ltd.'])).toEqual(['Quorvex']);
-    expect(nameWords('LTD')).toEqual(['LTD']);
-    expect(nameWords('Marta Sau')).toEqual(['Marta', 'Sau']);
+  it('C3: a known person made only of a legal form is looked for by the leak check', () => {
     const r = blind(['Write to LTD today.'], { replaceWith: 'fake', known: [{ kind: 'person', value: 'LTD' }], keep: ['person'], seed: 'names' });
     expect(r.texts).toEqual(['Write to LTD today.']);
     expect(r.leaks.ok).toBe(false);
@@ -405,5 +404,190 @@ describe('held hosts and secrets inside links (#81, round 2)', () => {
     expect(next.texts[0]).toContain(`n=${fake('Dana')}%20${fake('Mercer')}&q=Quillon%20Lane`);
     expect(next.leaks.ok).toBe(true);
     roundTrips(next, src);
+  });
+});
+
+/** The median time of three runs of `run`, in milliseconds, after one run to warm up. */
+const median = (run: () => void): number => {
+  run();
+  const times = [0, 1, 2].map(() => {
+    const t = performance.now();
+    run();
+    return performance.now() - t;
+  });
+  return times.sort((a, b) => a - b)[1]!;
+};
+
+describe('capitals company senders, round 3 (#80)', () => {
+  it('C21: a legal form listed as a person and written in capitals too is looked for in the next turn', () => {
+    const first = blind(['Ask Pte about it. PTE replied.'], { replaceWith: 'fake', known: [{ kind: 'person', value: 'Pte' }], seed: 'names' });
+    expect(people(first.mapping)).toEqual(expect.arrayContaining(['Pte', 'PTE']));
+    const next = later(['Pte replied.'], first.mapping);
+    expect(next.texts[0]).not.toMatch(/Pte/);
+    expect(next.leaks.ok).toBe(true);
+    roundTrips(next, ['Pte replied.']);
+  });
+
+  it.each([
+    ['From: "MARTA SAU" <msau_77@gmail.com>\n\nSau will call.', /Sau|SAU/],
+    ['From: "Marta Pte" <mpte_77@gmail.com>\n\nPte will call.', /Pte/],
+    ['From: "MARTA SAU" <marta@quorvex.example>\n\nMarta will call you tomorrow. Ask Sau.', /Sau|SAU|Marta|MARTA/],
+  ])('C2: a person whose surname is a legal form keeps every copy replaced: %s', (text, original) => {
+    const r = blind([text], { replaceWith: 'fake', known: [], seed: 'names' });
+    expect(r.texts[0]).not.toMatch(original);
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
+  it.each([
+    ['From: NORVALE LTD <info@norvale.example>\nSubject: Your Norvale invoice\n\nThanks for choosing Norvale.', /Norvale|NORVALE/],
+    ['From: "NORVALE INC" <info@norvale.example>\n\nNorvale Inc. thanks you, and so does norvale.', /norvale/i],
+    ['From: "NORVALE CORP" <info@norvale.example>\n\nThanks from Norvale Corp.', /norvale/i],
+    ['From: "KESTREL TRADING GMBH" <info@kestrel.example>\n\nKestrel Trading GmbH, Kestrel Trading.', /kestrel/i],
+    ['From: "NORVALE LIMITED" <info@norvale.example>\n\nNorvale Limited and Norvale.', /norvale/i],
+    ['From: "NORVALE PTE. LTD." <info@norvale.example>\n\nNorvale Pte. Ltd. thanks you.', /norvale/i],
+    ['From: "NORVALE PTE" <info@norvale.example>\n\nNorvale Pte and Norvale.', /norvale/i],
+    ['From: "NORVALE LLP" <info@norvale.example>\n\nNorvale thanks you, norvale.', /norvale/i],
+  ])('C2: a capitals company sender is found again in the same call in any letter case: %s', (text, original) => {
+    const r = blind([text], { replaceWith: 'fake', known: [], seed: 'names' });
+    expect(r.texts[0]).not.toMatch(original);
+    expect(r.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
+    roundTrips(r, [text]);
+  });
+
+  it('C2: a sender ending in a two-letter legal form at a public provider is left as before, as the provider\'s own name', () => {
+    const r = blind(['"NORVALE AG" <norvale_ag@gmail.com>'], { replaceWith: 'fake', known: [], seed: 'names' });
+    expect(r.texts[0]).toMatch(/^"NORVALE AG" </);
+    expect(r.mapping.pairs.some((p) => p.kind === 'org')).toBe(false);
+  });
+});
+
+describe('held hosts in links, round 3 (#81)', () => {
+  const known = [{ kind: 'domain' as const, value: 'quorvex.example' }];
+  const run = (text: string, k = known) => blind([text], { replaceWith: 'fake', known: k, seed: 'links' });
+
+  it('C2: a secret value is counted and scrambled on its decoded letters', () => {
+    const src = 'Reset: https://app.payhost.example/r?token=abcd%4Aefghijk&x=1';
+    const r = run(src, []);
+    const value = /token=([^&]*)&x=1$/.exec(r.texts[0]!)![1]!;
+    expect(value).toMatch(/^[a-z]{4}%[0-9A-F]{2}[a-z]{7}$/);
+    expect(value).not.toContain('efghijk');
+    expect(String.fromCharCode(parseInt(value.slice(5, 7), 16))).toMatch(/^[A-Z]$/);
+    expect(value.slice(4, 7)).not.toBe('%4A');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [src]);
+  });
+
+  it.each([
+    ['https://app.payhost.example/r?u=quorvex.ex%61mple', /quorvex/i],
+    ['https://cdn.payhost.example/i/pre-quorvex.example', /quorvex/i],
+    ['https://cdn.payhost.example/site-quorvex.example/x', /quorvex/i],
+    ['https://cdn.payhost.example/u/quorvex.example%40campaign', /quorvex/i],
+    [`https://cdn.payhost.example/two/quorvex.example.harlow-quay.example${'.html'}`, /quorvex|harlow-quay/i],
+  ])('C2: a held host is replaced where the leak check finds it: %s', (src, original) => {
+    const r = run(src, [...known, { kind: 'domain', value: 'harlow-quay.example' }]);
+    expect(r.texts[0]).not.toMatch(original);
+    expect(r.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
+    roundTrips(r, [src]);
+  });
+
+  it('C2: each separator of the fake is written as the one in its place, and the labels before the host stay', () => {
+    const r = run('https://cdn.payhost.example/i/sns.quorvex%2Eexample');
+    expect(r.texts[0]).toMatch(/\/i\/sns\.[a-z]+-[a-z]+%2Eexample$/);
+    expect(r.leaks.ok).toBe(true);
+  });
+
+  it('work on a link stays linear in its length, with long components and held hosts of hundreds of labels', () => {
+    const host = `${Array.from({ length: 300 }, (_, i) => `l${i}`).join('.')}.quorvex.example`;
+    const first = blind([`From: <ops@${host}>`], { replaceWith: 'fake', known: [], seed: 'links' });
+    const link = (n: number): string => `https://cdn.payhost.example/${'a.'.repeat(n)}${host}/${'b.'.repeat(n)}x`;
+    const small = median(() => later([link(2000)], first.mapping));
+    const large = median(() => later([link(4000)], first.mapping));
+    expect(large).toBeLessThan(Math.max(3 * small, 50));
+    expect(large).toBeLessThan(2000);
+    const comp = (n: number): string => `https://cdn.payhost.example/${'a'.repeat(n)}.quorvex.example.pdf`;
+    const c1 = median(() => run(comp(16000)));
+    const c2 = median(() => run(comp(32000)));
+    expect(c2).toBeLessThan(Math.max(3 * c1, 50));
+    const claude = `See https://${'a.'.repeat(1000)}evil.example/${'b.'.repeat(2000)}x`;
+    expect(median(() => blind([claude], { replaceWith: 'fake', known: [], seed: 'links' }))).toBeLessThan(1000);
+    const evil = blind(['From: <a@evil.example>'], { replaceWith: 'fake', known: [], seed: 'links' });
+    expect(median(() => later([`https://cdn.payhost.example/${'a.'.repeat(1000)}evil.example`], evil.mapping))).toBeLessThan(1000);
+    const at = (n: number): string => `https://cdn.payhost.example/${'ab.'.repeat(n)}@`;
+    const a1 = median(() => run(at(10000), []));
+    const a2 = median(() => run(at(20000), []));
+    expect(a2).toBeLessThan(Math.max(3 * a1, 50));
+  });
+});
+
+describe('host labels, round 3 (#37)', () => {
+  const header = ['From: Dana Mercer <dana@northwind.example>'];
+  const first = blind(header, { replaceWith: 'fake', known: [], seed: 'org-domain' });
+  const index = first.mapping.pairs.findIndex((p) => p.kind === 'domain' && p.real === 'northwind.example');
+  const label = first.mapping.pairs[index]!.fake.split('.')[0]!;
+
+  it('C60: a label written with a letter that folds to another case is no match and throws nothing, in blind, unblind and a stream', () => {
+    // The long s and the Kelvin sign match `s` and `k` under case folding.
+    expect(label).toMatch(/s.*k|k.*s/);
+    const answer = `see ${label.replace('s', '\u017f').replace('k', '\u212a')} now`;
+    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
+    const u = createUnblinder(first.mapping);
+    expect(u.push(answer) + u.end().text).toBe(answer);
+    expect(later([answer], first.mapping).collisions).toEqual([]);
+    const ess = `see ${label.replaceAll('s', '\u017f')} now`;
+    expect(unblind(ess, first.mapping).text).toBe(ess);
+    expect(() => later([ess], first.mapping)).not.toThrow();
+  });
+
+  it('C60: a later turn that writes the label as part of another host lists the domain pair, and the label stays in answers', () => {
+    const next = later([`Archive: https://${label}.test/archive`], first.mapping);
+    expect(next.collisions).toEqual([{ kind: 'domain', index }]);
+    expect(unblind(label, next.mapping)).toEqual({ text: label, invented: [label], collisions: [] });
+  });
+
+  it('C60: a label inside a link is never touched', () => {
+    const answer = `See https://other.example/${label}, www.harbourline.example/a/${label}/b, https://other.example/?q=${label}&x=1 and the path a/${label} here.`;
+    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
+  });
+
+  it('C60: Markdown marks and a non-breaking hyphen keep a label a word of its own', () => {
+    const nb = label.replace('-', '\u2011');
+    expect(unblind(`_${label}_, *${label}* and ${nb}`, first.mapping).text).toBe('_northwind_, *northwind* and northwind');
+    const two = blind(['From: <sa@site-audit.example>'], { replaceWith: 'fake', known: [], seed: 'org-domain' });
+    const l2 = two.mapping.pairs.find((p) => p.kind === 'domain')!.fake.split('.')[0]!;
+    expect(unblind(l2.replace('-', '\u2011'), two.mapping).text).toBe('site\u2011audit');
+  });
+
+  it('C60: a label wins over a shorter fake it holds as a word', () => {
+    // These invented seeds draw an org fake that is the first word of the host label.
+    let shown = 0;
+    for (let i = 0; i < 400 && shown < 2; i++) {
+      const r = blind(['From: Dana Mercer <dana@northwind.example>\n\nRegards,\nDana Mercer\nQuorvex Ltd'], { replaceWith: 'fake', known: [], seed: `w${i}` });
+      const host = r.mapping.pairs.find((p) => p.kind === 'domain' && p.real === 'northwind.example')!.fake.split('.')[0]!;
+      const org = r.mapping.pairs.find((p) => p.kind === 'org' && p.real === 'Quorvex')?.fake;
+      if (!org || host.split('-')[0] !== org.toLowerCase()) continue;
+      shown++;
+      expect(unblind(`It came from your ${host} address, ${org}.`, r.mapping).text).toBe('It came from your northwind address, Quorvex.');
+    }
+    expect(shown).toBeGreaterThan(0);
+  });
+
+  it('C60: blind never draws an ordinary Spanish word as a host label, and unblind never gives one back', () => {
+    for (let i = 0; i < 300; i++) {
+      const r = blind(['De: Pilar Gómez <pilar@quorvex.example>\n\nGracias por su consulta.'], { replaceWith: 'fake', known: [], seed: `es${i}` });
+      expect(r.mapping.pairs.filter((p) => p.kind === 'domain').map((p) => p.fake.split('.')[0])).not.toContain('centro-sur');
+      expect(r.mapping.pairs.filter((p) => p.kind === 'domain').map((p) => p.fake.split('.')[0])).not.toContain('centro-norte');
+    }
+    const mapping: Mapping = { ...first.mapping, pairs: [{ kind: 'domain', real: 'quorvex.example', fake: 'centro-sur.example' }] };
+    const answer = 'La oficina de la zona centro-sur abre a las nueve.';
+    expect(unblind(answer, mapping)).toEqual({ text: answer, invented: [], collisions: [] });
+  });
+
+  it('C1/C60: the turn after a restore: blind finds no bare real label, which is why the restored answer is not sent back', () => {
+    const restored = unblind(`Write to your ${label} address.`, first.mapping).text;
+    expect(restored).toBe('Write to your northwind address.');
+    const next = later([restored], first.mapping);
+    expect(next.texts[0]).toBe(restored);
+    expect(next.leaks.ok).toBe(true);
   });
 });
