@@ -831,7 +831,7 @@ describe('round 5', () => {
   it('C60: a link written with a full-width dot is a link to unblind too', () => {
     const first = blind(['From: Dana Mercer <dana@northwind.example>'], { replaceWith: 'fake', known: [], seed: 'org-domain' });
     const label = first.mapping.pairs.find((p) => p.kind === 'domain' && p.real === 'northwind.example')!.fake.split('.')[0]!;
-    const answer = `See other．example/?q=${label}&x=1`;
+    const answer = `See other\uff0eexample/?q=${label}&x=1`;
     expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
   });
 

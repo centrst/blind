@@ -199,7 +199,7 @@ function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
     const inLink = (start: number, end: number): boolean => {
       if (!covered) {
         covered = new Uint32Array(text.length + 1);
-        // Read on the same-length fold blind reads, so a link written with a full-width dot (`other．example/`) is one.
+        // Read on the same-length fold blind reads, so a link written with a full-width dot (`other` and `example` joined by U+FF0E) is one.
         for (const [a, b] of linkRanges(foldLookalikes(text))) covered.fill(1, a + 1, b + 1);
         for (let i = 1; i <= text.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
       }
