@@ -1,8 +1,8 @@
 import { detectAmounts, formatNumber, parseNumber, type AmountOcc } from './amounts.js';
 import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
 import { emailHost, emailSpans, linkRanges, resolveSpans, urlHost } from './detect.js';
-import { foldLookalikes } from './fold.js';
-import { ORDINARY_LABELS } from './names.js';
+import { detectionText, foldLookalikes } from './fold.js';
+import { AT_SRC, ORDINARY_LABELS } from './names.js';
 import { PLACEHOLDER_RE } from './replace.js';
 import { esc, fakeFinder, FLEX_MIN, flexFinder, flexKey, flexRestore, literalFinder } from './match.js';
 import { PairLog } from './pairlog.js';
@@ -192,15 +192,18 @@ function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
     forms.set(titleWords(fake).replaceAll('-', ' '), { fake, form: null });
   }
   const alts = [...forms.keys()].sort((a, b) => b.length - a.length).map((f) => esc(f).replaceAll('-', '[-\u2011]'));
-  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?:${alts.join('|')})(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}])`, 'gu');
+  // Never beside an at sign, written or encoded (`meadow-consulting%40mailbox.example` is an address).
+  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?<!${AT_SRC})(?:${alts.join('|')})(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}]|${AT_SRC})`, 'gu');
   return (text) => {
     // How many characters links cover before each place, worked out on the first match, so each match costs the same.
     let covered: Uint32Array | undefined;
     const inLink = (start: number, end: number): boolean => {
       if (!covered) {
         covered = new Uint32Array(text.length + 1);
-        // Read on the same-length fold blind reads, so a link written with a full-width dot (`other` and `example` joined by U+FF0E) is one.
-        for (const [a, b] of linkRanges(foldLookalikes(text))) covered.fill(1, a + 1, b + 1);
+        // Read as blind reads text: look-alikes folded (a full-width dot is a dot) and hidden characters taken out,
+        // each range mapped back to `text`.
+        const read = detectionText(foldLookalikes(text));
+        for (const [a, b] of linkRanges(read.text)) covered.fill(1, (read.start?.[a] ?? a) + 1, (read.end?.[b - 1] ?? b) + 1);
         for (let i = 1; i <= text.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
       }
       return covered[end] !== covered[start];
@@ -262,8 +265,15 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
   const labels = prep.findLabels(text);
+  // Pairs come in order and do not overlap: a pair whose fake holds a label and is longer (`River Meadow-Consulting`)
+  // is that pair, not the label.
+  const pairs = out.filter((c) => c.what === 'pair');
+  let p = 0;
   for (const [start, end, real, index, spaced] of labels) {
     if (spaced) continue;
+    while (p < pairs.length && (pairs[p] as Candidate).end <= start) p++;
+    const holder = pairs[p];
+    if (holder && holder.start <= start && end <= holder.end && holder.end - holder.start > end - start) continue;
     out.push({ ...at(start, end), ...(real === null ? { what: 'invented' as const } : { what: 'label' as const, real, index }), kind: 'domain', priority: 102 });
   }
   // The spaced form is only listed: it never changes what comes back, so it is dropped wherever it touches a pair or a
@@ -473,11 +483,13 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       if (pending.length < CUT_AFTER * prep.holdback) return '';
       const last = pending.length - prep.holdback;
       const spans = candidates(pending, prep);
+      // Nor does a label found there, one the candidates dropped included, so a piece reads the labels the whole answer does.
+      const labels = prep.findLabels(pending).map(([outerStart, outerEnd]) => ({ outerStart, outerEnd }));
       // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross.
       let c = last;
       for (; c > 0; c--) {
         if (!/\s/.test(pending[c] as string)) continue;
-        if (!spans.some((s) => s.outerStart < c && c < s.outerEnd)) break;
+        if (!spans.some((s) => s.outerStart < c && c < s.outerEnd) && !labels.some((s) => s.outerStart < c && c < s.outerEnd)) break;
       }
       if (c === 0) return '';
       const piece = rewrite(pending, prep, ignored, spans.filter((s) => s.outerEnd <= c), c);

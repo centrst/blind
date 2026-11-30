@@ -107,11 +107,13 @@ const ORG_WORD = new RegExp(
 
 /**
  * A legal form ending a sender name written entirely in capitals: `LTD`,
- * `PTE. LTD.` (#80). `LLC` and `PLC` are not here: `ORG_WORD` makes such a
+ * `PTE. LTD.` (#80), after a space, a tab, or a no-break, figure, thin or
+ * narrow no-break space. `LLC` and `PLC` are not here: `ORG_WORD` makes such a
  * sender a company first. It starts only where a run of spaces or a comma starts,
  * as `ORG_SUFFIX` does, so a name with a long run of spaces is read once.
  */
-const CAPITALS_LEGAL_END = /(?<![\s,])(?:,[ \t]*|[ \t]+)(?:PTE\.?[ \t]+LTD\.?|LTD\.?|LLP|INC\.?|GMBH|CORP\.?|PTE\.?|LIMITED)$/u;
+const NAME_SPACE = String.raw`[ \t\u00a0\u2007\u2009\u202f]`;
+const CAPITALS_LEGAL_END = new RegExp(String.raw`(?<![\s,])(?:,${NAME_SPACE}*|${NAME_SPACE}+)(?:PTE\.?${NAME_SPACE}+LTD\.?|LTD\.?|LLP|INC\.?|GMBH|CORP\.?|PTE\.?|LIMITED)$`, 'u');
 
 /**
  * Where a person span over a sender name ends: before a legal form it ends in

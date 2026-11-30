@@ -287,7 +287,10 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       hold(s.kind === 'domain' ? real : s.kind === 'email' ? emailHost(real) : urlHost(real));
     }
   });
-  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call, heldHosts });
+  // The addresses given in `known` or carried, which the leak check looks for even where blind would keep a role
+  // mailbox at a public provider as it stands: one written inside a link always gets a fake there.
+  const heldEmails = new Set(known.filter((k) => k.kind === 'email').map((k) => canonicalEmail(k.value.trim()).toLowerCase()));
+  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call, heldHosts, heldEmails });
   // Placeholders already written in this call's texts or an earlier turn's keep their numbers to themselves.
   const literals = mode === 'placeholder' ? [...new Set([...(prev?.literals ?? []), ...placeholderLiterals([...texts, ...folded])])] : [];
   const placeholders = new Placeholders(mode === 'placeholder' ? (prev?.pairs ?? []) : [], literals);

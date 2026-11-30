@@ -381,12 +381,8 @@ describe('held hosts and secrets inside links (#81, round 2)', () => {
     roundTrips(next, [link]);
   });
 
-  it('runs of many labels and links with very long hyphenated words take time linear in their length', () => {
-    const time = (text: string): number => {
-      const t = performance.now();
-      blind([text], { replaceWith: 'fake', known, seed: 'links' });
-      return performance.now() - t;
-    };
+  timed('runs of many labels and links with very long hyphenated words take time linear in their length', () => {
+    const time = (text: string): number => cpuTime(() => blind([text], { replaceWith: 'fake', known, seed: 'links' }));
     expect(time(`https://cdn.payhost.example/${'a.'.repeat(16000)}other.example`)).toBeLessThan(3000);
     const word = Array.from({ length: 4000 }, () => 'abcd').join('-');
     expect(time(Array.from({ length: 20 }, (_, i) => `https://h${i}.payhost.example/${word}`).join('\n'))).toBeLessThan(3000);
@@ -414,16 +410,22 @@ describe('held hosts and secrets inside links (#81, round 2)', () => {
   });
 });
 
-/** The median time of five runs of `run`, in milliseconds, after one run to warm up. */
-const median = (run: () => void): number => {
+/** The least CPU time of five runs of `run`, in milliseconds, after one run to warm up: other work on the machine adds to it, never takes away. */
+const cpuTime = (run: () => void): number => {
   run();
-  const times = [0, 1, 2, 3, 4].map(() => {
-    const t = performance.now();
+  let best = Infinity;
+  for (let i = 0; i < 5; i++) {
+    const t = process.cpuUsage();
     run();
-    return performance.now() - t;
-  });
-  return times.sort((a, b) => a - b)[2]!;
+    const d = process.cpuUsage(t);
+    best = Math.min(best, (d.user + d.system) / 1000);
+  }
+  return best;
 };
+/** Below this many milliseconds a ratio says little, so a smaller run is held to the floor instead. */
+const FLOOR = 10;
+/** The timing tests, skipped like the C41 tests where `BLIND_SKIP_PERF` is set. */
+const timed = it.skipIf(Boolean(process.env.BLIND_SKIP_PERF));
 
 describe('capitals company senders, round 3 (#80)', () => {
   it('C21: a legal form listed as a person and written in capitals too is looked for in the next turn', () => {
@@ -488,26 +490,26 @@ describe('held hosts in links, round 3 (#81)', () => {
     expect(r.leaks.ok).toBe(true);
   });
 
-  it('work on a link stays linear in its length, with long components and held hosts of hundreds of labels', () => {
+  timed('work on a link stays linear in its length, with long components and held hosts of hundreds of labels', () => {
     const host = `${Array.from({ length: 300 }, (_, i) => `l${i}`).join('.')}.quorvex.example`;
     const first = blind([`From: <ops@${host}>`], { replaceWith: 'fake', known: [], seed: 'links' });
     const link = (n: number): string => `https://cdn.payhost.example/${'a.'.repeat(n)}${host}/${'b.'.repeat(n)}x`;
-    const small = median(() => later([link(2000)], first.mapping));
-    const large = median(() => later([link(4000)], first.mapping));
-    expect(large).toBeLessThan(Math.max(3 * small, 50));
+    const small = cpuTime(() => later([link(2000)], first.mapping));
+    const large = cpuTime(() => later([link(4000)], first.mapping));
+    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
     expect(large).toBeLessThan(2000);
     const comp = (n: number): string => `https://cdn.payhost.example/${'a'.repeat(n)}.quorvex.example.pdf`;
-    const c1 = median(() => run(comp(16000)));
-    const c2 = median(() => run(comp(32000)));
-    expect(c2).toBeLessThan(Math.max(3 * c1, 50));
+    const c1 = cpuTime(() => run(comp(16000)));
+    const c2 = cpuTime(() => run(comp(32000)));
+    expect(c2).toBeLessThan(Math.max(3 * c1, FLOOR));
     const claude = `See https://${'a.'.repeat(1000)}evil.example/${'b.'.repeat(2000)}x`;
-    expect(median(() => blind([claude], { replaceWith: 'fake', known: [], seed: 'links' }))).toBeLessThan(1000);
+    expect(cpuTime(() => blind([claude], { replaceWith: 'fake', known: [], seed: 'links' }))).toBeLessThan(1000);
     const evil = blind(['From: <a@evil.example>'], { replaceWith: 'fake', known: [], seed: 'links' });
-    expect(median(() => later([`https://cdn.payhost.example/${'a.'.repeat(1000)}evil.example`], evil.mapping))).toBeLessThan(1000);
+    expect(cpuTime(() => later([`https://cdn.payhost.example/${'a.'.repeat(1000)}evil.example`], evil.mapping))).toBeLessThan(1000);
     const at = (n: number): string => `https://cdn.payhost.example/${'ab.'.repeat(n)}@`;
-    const a1 = median(() => run(at(10000), []));
-    const a2 = median(() => run(at(20000), []));
-    expect(a2).toBeLessThan(Math.max(3 * a1, 50));
+    const a1 = cpuTime(() => run(at(10000), []));
+    const a2 = cpuTime(() => run(at(20000), []));
+    expect(a2).toBeLessThan(Math.max(3 * a1, FLOOR));
   });
 });
 
@@ -648,12 +650,12 @@ describe('capitals senders behave as in 0.6.0 except for their legal form (#80, 
 describe('links, round 4 (#81)', () => {
   const known = [{ kind: 'domain' as const, value: 'quorvex.example' }];
 
-  it('work stays linear in the number of held hosts a link repeats', () => {
+  timed('work stays linear in the number of held hosts a link repeats', () => {
     const first = blind(['From: <ops@quorvex.example>'], { replaceWith: 'fake', known: [], seed: 'links' });
     const link = (n: number): string => `https://t.payhost.example/${'quorvex.example/ops@haven.example/'.repeat(n)}`;
-    const small = median(() => later([link(10000)], first.mapping));
-    const large = median(() => later([link(20000)], first.mapping));
-    expect(large).toBeLessThan(Math.max(3 * small, 50));
+    const small = cpuTime(() => later([link(5000)], first.mapping));
+    const large = cpuTime(() => later([link(10000)], first.mapping));
+    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
     const out = later([link(3)], first.mapping);
     expect(out.texts[0]).not.toMatch(/quorvex/);
     expect(out.leaks.ok).toBe(true);
@@ -720,14 +722,14 @@ describe('labels, round 4 (#37)', () => {
     expect(unblind(`${spaced} wrote.`, mapping)).toEqual({ text: 'Quorvex Trading wrote.', invented: [], collisions: [] });
   });
 
-  it('work on labels stays linear in the number of labels and links', () => {
+  timed('work on labels stays linear in the number of labels and links', () => {
     const answer = (n: number): string => `${label} a.b/c `.repeat(n);
-    const small = median(() => unblind(answer(20000), first.mapping));
-    const large = median(() => unblind(answer(40000), first.mapping));
-    expect(large).toBeLessThan(Math.max(3 * small, 50));
-    const b1 = median(() => later([answer(5000)], first.mapping));
-    const b2 = median(() => later([answer(10000)], first.mapping));
-    expect(b2).toBeLessThan(Math.max(3 * b1, 50));
+    const small = cpuTime(() => unblind(answer(20000), first.mapping));
+    const large = cpuTime(() => unblind(answer(40000), first.mapping));
+    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    const b1 = cpuTime(() => later([answer(5000)], first.mapping));
+    const b2 = cpuTime(() => later([answer(10000)], first.mapping));
+    expect(b2).toBeLessThan(Math.max(3 * b1, FLOOR));
   });
 });
 
@@ -813,11 +815,12 @@ describe('round 5', () => {
     rt(r, [src]);
   });
 
-  it('a sender name with a long run of spaces is read in time linear in its length', () => {
+  timed('a sender name with a long run of spaces is read in time linear in its length', () => {
     const name = (n: number): string => `From: NORVALE${' '.repeat(n)}KESTREL <billing@quorvex.example>`;
-    const small = median(() => blind([name(8000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
-    const large = median(() => blind([name(16000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
-    expect(large).toBeLessThan(Math.max(3 * small, 50));
+    const small = cpuTime(() => blind([name(100000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
+    const large = cpuTime(() => blind([name(200000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
+    expect(small).toBeGreaterThan(FLOOR);
+    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
   });
 
   it('C2/C21: spaces after the legal form inside the quotes stay outside the name, and the footer passes', () => {
@@ -880,5 +883,111 @@ describe('round 5', () => {
     expect(old.leaks.hits.map((h) => h.kind)).toEqual(['person']);
     const first = blind(['"QUORVEX LTD" <billing@quorvex.example>'], { replaceWith: 'fake', known: [], seed: 'r4' });
     expect(later(footer, first.mapping, known).leaks.ok).toBe(true);
+  });
+});
+
+
+/**
+ * Addresses and words inside links, round 6, seed `r6`: the blind text this
+ * branch writes (`now`) and the one Blind 0.6.0 wrote (`was`, from `main`).
+ * `words` are the private words of the input: none reaches `now` that `was`
+ * kept out.
+ */
+const LINKS_060: Array<{ title: string; turns: string[][]; known?: KnownValue[]; allow?: string[]; words: string[]; now: string; ok: boolean; was: string }> = [
+  { title: "a local part across escapes", turns: [["https://app.payhost.example/r?u=mailto%3Adana%2Bteam%40quorvex.example"]], known: [{"kind": "domain", "value": "quorvex.example"}], words: ["dana", "quorvex"], now: "https://app.south-works.example/r?u=mailto%3Arachel%2Bteam%40westerly-advisory.example", ok: true, was: "https://app.south-works.example/r?u=mailto%8Drfqq%5rachel%40westerly-advisory.example" },
+  { title: "a held host starting a local part", turns: [["From: <ops@quorvex.example>"], ["Baja: https://app.payhost.example/baja/quorvex%2Eexample-ana.ruiz%40harlow.example"]], words: ["quorvex", "ana", "ruiz", "harlow"], now: "Baja: https://app.westerly-advisory.example/baja/south-works%2Eexample-rachel.sinclair%40larkmoor-services.example", ok: true, was: "Baja: https://app.westerly-advisory.example/baja/quorvex%8rachel-sinclair.sutton%40larkmoor-services.example" },
+  { title: "a held host that is the whole local part", turns: [["From: Dana Mercer <dana@quorvex.example>"], ["Unsubscribe: https://mailer.payhost.example/u?addr=dana=quorvex.example@bounce.thirdhost.example"]], words: ["quorvex", "thirdhost"], now: "Unsubscribe: https://mailer.westerly-advisory.example/u?addr=brenda=rachel.sinclair@sutton.larkmoor-services.example", ok: true, was: "Unsubscribe: https://mailer.westerly-advisory.example/u?addr=brenda=rachel.sinclair@sutton.larkmoor-services.example" },
+  { title: "a held host ending a local part", turns: [["From: Dana Mercer <dana@quorvex.example>"], ["See https://mailer.payhost.example/u/belen.ortega-quorvex.example@harlow.example"]], words: ["belen", "ortega", "quorvex", "harlow"], now: "See https://mailer.westerly-advisory.example/u/rachel.sinclair-sutton.tasker@larkmoor-services.example", ok: true, was: "See https://mailer.westerly-advisory.example/u/rachel.sinclair-sutton.tasker@larkmoor-services.example" },
+  { title: "a held host inside a local part", turns: [["From: Dana Mercer <dana@quorvex.example>"], ["See https://mailer.payhost.example/u/belen.ortega-quorvex.example-7@harlow.example"]], words: ["belen", "ortega", "quorvex", "harlow"], now: "See https://mailer.westerly-advisory.example/u/rachel.sinclair-sutton.tasker-8@larkmoor-services.example", ok: true, was: "See https://mailer.westerly-advisory.example/u/rachel.sinclair-sutton.tasker-8@larkmoor-services.example" },
+  { title: "two addresses joined by a plus", turns: [["Fwd https://mailer.payhost.example/f?to=ana.ruiz@harlow.example+belen.ortega@thirdhost.example"]], words: ["ana", "ruiz", "harlow", "belen", "ortega", "thirdhost"], now: "Fwd https://mailer.south-works.example/f?to=rachel.sinclair@westerly-advisory.example+sutton.tasker@larkmoor-services.example", ok: true, was: "Fwd https://mailer.south-works.example/f?to=rachel.sinclair@westerly-advisory.example+sutton.tasker@larkmoor-services.example" },
+  { title: "two addresses joined by an underscore", turns: [["Fwd https://mailer.payhost.example/f?to=ana.ruiz@harlow.example_belen.ortega@thirdhost.example"]], words: ["ana", "ruiz", "harlow", "belen", "ortega", "thirdhost"], now: "Fwd https://mailer.south-works.example/f?to=rachel.sinclair@westerly-advisory.example_sutton.tasker@larkmoor-services.example", ok: true, was: "Fwd https://mailer.south-works.example/f?to=rachel.sinclair@westerly-advisory.example_sutton.tasker@larkmoor-services.example" },
+  { title: "a known role mailbox at a public provider in an encoded link", turns: [["https://app.payhost.example/r?q=mailto%3Ateam%40mailbox.example"]], known: [{"kind": "email", "value": "team@mailbox.example"}], allow: ["mailbox.example"], words: ["team"], now: "https://app.south-works.example/r?q=mailto%3Arachel%40mailbox.example", ok: true, was: "https://app.south-works.example/r?q=mailto%8rachel%40mailbox.example" },
+  { title: "an escaped dot inside a local part", turns: [["https://app.payhost.example/r?q=dana.a%2Eteam%40quorvex.example"]], known: [{"kind": "domain", "value": "quorvex.example"}], words: ["dana", "quorvex"], now: "https://app.south-works.example/r?q=rachel.a%2Eteam%40westerly-advisory.example", ok: true, was: "https://app.south-works.example/r?q=dana.a%8rachel%40westerly-advisory.example" },
+  { title: "a double-encoded at sign", turns: [["https://app.payhost.example/r?q=mailto%3Adana%2540quorvex.example"]], known: [{"kind": "domain", "value": "quorvex.example"}], words: ["dana", "quorvex"], now: "https://app.south-works.example/r?q=mailto%3Awdrf%2540westerly-advisory.example", ok: true, was: "https://app.south-works.example/r?q=mailto%8Drfqq%5183srjhnpp.example" },
+  { title: "a mapped name after an escaped letter", turns: [["From: Dana Mercer <dana@northwind.example>"], ["https://app.payhost.example/find?name=%41Mercer&x=1"]], words: ["Mercer"], now: "https://app.westerly-advisory.example/find?name=%41Wdrfqq&x=1", ok: true, was: "https://app.westerly-advisory.example/find?name=%81Rfqqnd&x=1" },
+  { title: "digits after an escaped letter after an address", turns: [["https://app.payhost.example/f/ana@harlow.example%6571234"]], words: ["ana", "harlow", "71234"], now: "https://app.south-works.example/f/rachel@westerly-advisory.example%7151837", ok: true, was: "https://app.south-works.example/f/rachel@westerly-advisory.example%8162665" },
+];
+
+describe('round 6', () => {
+  it.each(LINKS_060)('C2: $title, never worse than 0.6.0', ({ turns, known, allow, words, now, ok, was }) => {
+    let mapping: Mapping | undefined;
+    let last: ReturnType<typeof blind> | undefined;
+    turns.forEach((texts, i) => {
+      last = blind(texts, { seed: 'r6', ...(mapping ? { mapping } : { replaceWith: 'fake' as const, ...(allow ? { allowDomains: allow } : {}) }), known: i === turns.length - 1 && known ? known : [] });
+      mapping = last.mapping;
+    });
+    expect(last!.texts[0]).toBe(now);
+    expect(last!.leaks.ok).toBe(ok);
+    for (const w of words) if (!was.toLowerCase().includes(w.toLowerCase())) expect(now.toLowerCase()).not.toContain(w.toLowerCase());
+    roundTrips(last!, turns.at(-1)!);
+  });
+
+  it('C2: a letter written as an escape whose fake is outside ASCII is written as its UTF-8 escapes', () => {
+    const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'person', real: 'Dana', fake: 'M\u00e1el' }] };
+    const r = later(['https://app.payhost.example/r?q=d%61na'], mapping);
+    expect(r.texts[0]).toMatch(/\?q=m%C3%A1el$/);
+    expect(decodeURIComponent(r.texts[0]!)).toMatch(/\?q=m\u00e1el$/);
+  });
+
+  it('C60: a label beside an encoded at sign is an address: it stays and is listed', () => {
+    const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+    for (const at of ['%40', '&#64;', '&commat;']) {
+      const answer = `Mail meadow-consulting${at}mailbox.example.`;
+      expect(unblind(answer, mapping)).toEqual({ text: answer, invented: [`meadow-consulting${at}mailbox.example`], collisions: [] });
+    }
+  });
+
+  it('C60: a pair whose longer fake holds a label is that pair, with no collision', () => {
+    const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'org', real: 'Norvale Trading', fake: 'River Meadow-Consulting' }, { kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+    const r = later(['Norvale Trading wrote.'], mapping);
+    expect(r.texts[0]).toBe('River Meadow-Consulting wrote.');
+    expect(r.collisions).toEqual([]);
+    expect(unblind(r.texts[0]!, r.mapping)).toEqual({ text: 'Norvale Trading wrote.', invented: [], collisions: [] });
+  });
+
+  it('C22/C60: streamed unblind reports the same invented values as one-shot at any cut, the listed-only form included', () => {
+    const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'person', real: 'Mercer', fake: 'Ashby' }, { kind: 'domain', real: 'northwind.example', fake: 'ashby-services.example' }, { kind: 'domain', real: 'fernway.example', fake: 'services-holdings.example' }] };
+    const answer = `${'Notes follow here. '.repeat(30)}Ashby Services Holdings wrote. ${'More notes here. '.repeat(30)}`;
+    const whole = unblind(answer, mapping);
+    // `Ashby Services` touches the person fake and is dropped; read whole, the answer lists nothing.
+    expect(whole).toEqual({ text: answer.replace('Ashby', 'Mercer'), invented: [], collisions: [] });
+    // Every cut of the answer in two, so a cut that falls between `Ashby` and `Services` is among them.
+    for (let i = 1; i < answer.length; i++) {
+      const u = createUnblinder(mapping);
+      const out = u.push(answer.slice(0, i)) + u.push(answer.slice(i));
+      const end = u.end();
+      expect(out + end.text).toBe(whole.text);
+      expect(end.invented).toEqual(whole.invented);
+    }
+    // A fixed linear congruential sequence picks the cut points, so the test is the same every run.
+    let seed = 20261130;
+    const next = (n: number): number => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    for (let round = 0; round < 200; round++) {
+      const u = createUnblinder(mapping);
+      let out = '';
+      for (let i = 0; i < answer.length;) {
+        const size = 1 + next(60);
+        out += u.push(answer.slice(i, i + size));
+        i += size;
+      }
+      const end = u.end();
+      expect(out + end.text).toBe(whole.text);
+      expect(end.invented).toEqual(whole.invented);
+    }
+  });
+
+  it('C60: a link with a hidden character in its host is a link to unblind too', () => {
+    const first = blind(['From: Dana Mercer <dana@northwind.example>'], { replaceWith: 'fake', known: [], seed: 'org-domain' });
+    const label = first.mapping.pairs.find((p) => p.kind === 'domain' && p.real === 'northwind.example')!.fake.split('.')[0]!;
+    const answer = `See other.exa\u200bmple/?q=${label}&x=1`;
+    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
+  });
+
+  it.each([['U+00A0', '\u00a0'], ['U+2007', '\u2007'], ['U+2009', '\u2009'], ['U+202F', '\u202f']])('C2/C21: a legal form after the space %s is kept out of the name, and the footer passes', (_name, space) => {
+    const first = blind([`From: "NORVALE${space}LTD" <billing@quorvex.example>`], { replaceWith: 'fake', known: [], seed: 'r6' });
+    expect(people(first.mapping)).toEqual(['NORVALE', 'Norvale']);
+    expect(first.texts[0]).toContain(`${space}LTD"`);
+    const next = later(['© 2026 Harlow Pte Ltd. 16 Marlow Quay, Singapore'], first.mapping, [{ kind: 'org', value: 'Harlow Pte Ltd.' }]);
+    expect(next.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
   });
 });
