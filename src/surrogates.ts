@@ -18,12 +18,22 @@ const ID_ATTEMPTS = 32;
 const TOKEN_RE = /\p{L}[\p{L}\p{M}'’]*/gu;
 const AT_RE = new RegExp(N.AT_SRC, 'i');
 const EMAIL_IN_URL = /([A-Za-z0-9._+-]+)(@|%40)((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/;
-/** An address inside a link, starting where a run of its local part's characters starts, so a long run is read once. */
-const EMAIL_IN_LINK = new RegExp(`(?<![A-Za-z0-9._+-])${EMAIL_IN_URL.source}`, 'g');
+/**
+ * An address inside a link, starting where a run of its local part's
+ * characters starts, so a long run is read once, or right after an escape
+ * (`mailto%3Aops%40...`), whose digits are never part of the address.
+ */
+const EMAIL_IN_LINK = new RegExp(`(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9._+%-])(?<!%[0-9A-Fa-f]))${EMAIL_IN_URL.source}`, 'g');
 /** A query or fragment field whose value is a secret as a whole: `token=`, `key=`, `secret=`, `code=`, `auth=`. */
 const SECRET_FIELD = /([?&#](?:token|key|secret|code|auth)=)([^&#]*)/giu;
-/** The pieces of a link's words: an escape, kept, a run of six letters and digits or more, a word. */
-const LINK_WORD = /%[0-9A-Fa-f]{2}|[A-Za-z0-9]{6,}|\p{L}+/gu;
+/**
+ * A run of a link's letters and digits, written ones and escaped ones
+ * (`712%334567` is `71234567`), read on its decoded characters, or any other
+ * escape, which stays as written (`%2F`), its digits never part of a run.
+ */
+const LINK_RUN = /(?:[\p{L}0-9]|%(?:3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]))+|%[0-9A-Fa-f]{2}/gu;
+/** The words of a decoded run: six letters and digits or more, or a word. */
+const LINK_WORD = /[A-Za-z0-9]{6,}|\p{L}+/gu;
 const ESCAPE = /%[0-9A-Fa-f]{2}/y;
 
 /**
@@ -749,10 +759,14 @@ export class Surrogates {
     if (this.opts.heldHosts?.size) {
       this.heldFinder ??= hostFinder(this.opts.heldHosts);
       const dec = decodeLink(s);
+      // How many characters addresses cover before each place, so a hit is checked against them in constant time.
+      const covered = new Uint32Array(s.length + 1);
+      for (const p of pieces) for (let i = p.start; i < p.end; i++) covered[i + 1] = 1;
+      for (let i = 1; i <= s.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
       for (const [ds, de] of this.heldFinder(dec.text)) {
         const start = dec.start[ds] as number;
         const end = dec.end[de - 1] as number;
-        if (pieces.some((p) => start < p.end && p.start < end)) continue;
+        if (covered[end] !== covered[start]) continue;
         pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), dec.text.slice(ds, de), lang) });
       }
     }
@@ -779,9 +793,26 @@ export class Surrogates {
     return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l.replaceAll('-', hyphen)).join('');
   }
 
-  /** The words of a stretch of a link: escapes kept, the rest as `linkWord` says. */
+  /**
+   * The words of a stretch of a link, read on decoded characters as `linkWord`
+   * says, so an escape inside an id (`712%334567`) does not keep it whole. A
+   * changed character is written back as it was written: an escaped one as
+   * the escape of its new character.
+   */
   private linkWords(s: string): string {
-    return s.replace(LINK_WORD, (w) => (w.startsWith('%') ? w : this.linkWord(w)));
+    return s.replace(LINK_RUN, (run) => {
+      if (!run.includes('%')) return run.replace(LINK_WORD, (w) => this.linkWord(w));
+      const dec = decodeLink(run);
+      const out = dec.text.replace(LINK_WORD, (w) => this.linkWord(w));
+      if (out === dec.text) return run;
+      if (out.length !== dec.text.length) return out;
+      let back = '';
+      for (let i = 0; i < out.length; i++) {
+        const written = run.slice(dec.start[i], dec.end[i]);
+        back += out[i] === dec.text[i] ? written : written.length === 3 ? `%${(out.charCodeAt(i)).toString(16).toUpperCase()}` : (out[i] as string);
+      }
+      return back;
+    });
   }
 
   /** One word of a link: scrambled when it holds a digit or looks like an opaque token, its fake when it is a mapped name. */

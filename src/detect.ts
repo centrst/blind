@@ -105,24 +105,22 @@ const ORG_WORD = new RegExp(
   'u',
 );
 
-/** Legal forms that end a company's name written in capitals (`QUORVEX LTD`), which `ORG_WORD` reads only in their own case. */
-const SHOUTED_LEGAL = new Set(['LTD', 'LTD.', 'LLC', 'LLP', 'INC', 'INC.', 'GMBH', 'PLC', 'CORP', 'CORP.', 'PTE', 'PTE.', 'LIMITED']);
+/** A legal form ending a sender name written entirely in capitals: `LTD`, `PTE. LTD.` (#80). */
+const CAPITALS_LEGAL_END = /(?:,?[ \t]+(?:PTE\.?[ \t]+LTD\.?|LTD\.?|LLC|LLP|INC\.?|GMBH|PLC|CORP\.?|PTE\.?|LIMITED))$/u;
 
 /**
- * Whether a sender name of two words or more, written entirely in capitals,
- * ends in a legal form: `QUORVEX LTD` is a company as `Quorvex Ltd` is.
+ * Where a person span over a sender name ends: before a legal form it ends in
+ * when the name is written entirely in capitals (`"NORVALE KESTREL LTD"` is the
+ * person `NORVALE KESTREL`), so the legal form never becomes a person word.
+ * When the rest would be one letter or nothing (`"Q LTD"`) the name is kept whole.
  */
-function shoutedOrg(display: string): boolean {
-  const words = personTokens(display);
-  return words.length > 1 && display === display.toUpperCase() && display !== display.toLowerCase() && SHOUTED_LEGAL.has(words.at(-1) as string);
+function personEnd(display: string, end: number): number {
+  if (display !== display.toUpperCase() || display === display.toLowerCase()) return end;
+  const m = CAPITALS_LEGAL_END.exec(display);
+  if (!m) return end;
+  const rest = display.slice(0, m.index).trim();
+  return [...rest.replace(/[^\p{L}]/gu, '')].length < 2 ? end : end - (display.length - m.index);
 }
-
-/**
- * The `meta` of a company `shoutedOrg` found: the same call finds its name
- * again in any letter case (`Norvale`, `norvale`), since the leak check counts
- * those copies.
- */
-export const SHOUTED_ORG = Object.freeze({ shouted: true });
 
 /** Reads address spans without looking for the display names beside them. */
 export function emailSpans(text: string): Span[] {
@@ -164,13 +162,9 @@ export const emailDetector: Detector = {
           const words = personTokens(display).filter((word) => !PARTICLES.has(word));
           if (words.length < 2 || !words.every((word) => mailbox.includes(skeleton(word).text)) || !personRun(display)) continue;
         }
-        const named = ORG_WORD.test(display) || UNCASED_ORG.test(display);
-        const shouted = !named && shoutedOrg(display);
-        const kind = named || shouted ? 'org' : 'person';
-        // At a public provider a company word names the provider's own team. A sender in capitals that is a
-        // company only by its legal ending (`"QUORVEX PTE" <billing@gmail.com>`) is someone's company, and is replaced.
-        if (ctx.isAllowedHost(host) && (named || (!shouted && (personTokens(display).length < 2 || !personRun(display))))) continue;
-        out.push({ start: s, end: e, kind, priority: PRIORITY.displayName, ...(shouted ? { meta: SHOUTED_ORG } : {}) });
+        const kind = ORG_WORD.test(display) || UNCASED_ORG.test(display) ? 'org' : 'person';
+        if (ctx.isAllowedHost(host) && (kind === 'org' || personTokens(display).length < 2 || !personRun(display))) continue;
+        out.push({ start: s, end: kind === 'person' ? personEnd(display, e) : e, kind, priority: PRIORITY.displayName });
       }
     }
     return out;
@@ -180,6 +174,22 @@ export const emailDetector: Detector = {
 const URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'\])}]+/gi;
 const URL_TRAILING = /[.,;:!?)\]]+$/;
 const BARE_HOST_RE = /(?<![\p{L}\p{N}\p{M}_.@%+\-])([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?![\p{L}\p{N}\p{M}_-]|\.[\p{L}\p{N}_-])(?::\d+)?(?:[/?#][^\s<>"'\])}]*)?/gu;
+
+/**
+ * Where a text writes a link blind can read: with a scheme or `www.`, or a host
+ * with a path, query or fragment after it (`other.example/?q=1`), as the
+ * cue and private-host readings of `urlDetector` and `privateHosts` take one.
+ * In order of their start, none inside another.
+ */
+export function linkRanges(text: string): Array<[number, number]> {
+  const all: Array<[number, number]> = [];
+  for (const m of text.matchAll(URL_RE)) all.push([m.index, m.index + m[0].length]);
+  for (const m of text.matchAll(BARE_HOST_RE)) if (m[0].length > (m[1] as string).length) all.push([m.index, m.index + m[0].length]);
+  all.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const out: Array<[number, number]> = [];
+  for (const r of all) if (!out.length || r[0] >= (out[out.length - 1] as [number, number])[1]) out.push(r);
+  return out;
+}
 
 const DOMAIN_CUE = /(?<![\p{L}\p{N}])(?:see|visit|website|web|visita|visite|sitio(?: web)?|here is the link|el enlace es)[ \t]*:?[ \t]+[("«“]?/giu;
 const DOMAIN_AFTER_CUE = new RegExp(BARE_HOST_RE.source, 'uy');
@@ -1619,15 +1629,7 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
     return [name, name.replace(ORG_SUFFIX, '').trim()];
   })))]
     .filter((o) => o.length >= 4 && (/\p{Lu}/u.test(o) || UNCASED_ORG.test(o)));
-  // A company in capitals found by its legal ending is found again in any letter case, as a script without case is.
-  // So is its name without the legal forms it ends in (`NORVALE` of `NORVALE PTE. LTD.`), which the leak check counts too.
-  const shouted = firstPass.flatMap((spans, ti) => spans.filter((s) => s.meta === SHOUTED_ORG).flatMap((s) => {
-    const name = (texts[ti] as string).slice(s.start, s.end).trim();
-    const words = personTokens(name);
-    while (words.length > 1 && SHOUTED_LEGAL.has(words.at(-1) as string)) words.pop();
-    return [name, words.join(' ')];
-  }));
-  const uncasedOrgs = knownDetector([...orgs.filter((value) => UNCASED_ORG.test(value)), ...shouted].map((value) => ({ kind: 'org', value })));
+  const uncasedOrgs = knownDetector(orgs.filter((value) => UNCASED_ORG.test(value)).map((value) => ({ kind: 'org', value })));
   const found = firstPass.map((spans, ti) => {
     const text = texts[ti] as string;
     const named = bareMentions(text, tokens, spans, PRIORITY.mention);

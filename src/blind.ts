@@ -726,7 +726,14 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     });
   }
   // A host label of an earlier turn that a text writes would come back as the real label (see `labelCollisions`).
-  const labels = guard('blind', 'looking for host labels', () => labelCollisions(outTexts, texts, mapping));
+  // So would a label a host of this call writes among its labels, as blind's own detection found the host.
+  const callHosts = spansByText.flatMap((spans, ti) => spans.flatMap((s) => {
+    if (s.kind !== 'domain' && s.kind !== 'email' && s.kind !== 'url') return [];
+    const value = stripInvisible((folded[ti] as string).slice(s.start, s.end));
+    const host = s.kind === 'domain' ? value : s.kind === 'email' ? emailHost(value) : urlHost(value);
+    return host ? [host] : [];
+  }));
+  const labels = guard('blind', 'looking for host labels', () => labelCollisions(outTexts, callHosts, mapping));
   const shared = collisions(mapping);
   const listed = new Set(shared.map((c) => c.index));
   const reported = [...shared];

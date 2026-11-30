@@ -28,10 +28,13 @@ describe('a company sender written in capitals (#80)', () => {
     'QUORVEX LTD <billing@quorvex.example>',
     '"NORVALE TRADING GMBH" <rechnung@norvale.example>',
     '"HARLOW PTE" <accounts@harlow.example>',
-  ])('C2: %s is an org, as in Title case, and no word of it is a person', (header) => {
+  ])('C2: %s keeps its trailing legal form out of the person name, which is replaced as before', (header) => {
     const r = blind([header], { replaceWith: 'fake', known: [], seed: 'capitals' });
-    expect(people(r.mapping)).toEqual([]);
-    expect(r.mapping.pairs.some((p) => p.kind === 'org' && header.includes(p.real))).toBe(true);
+    const legal = /(?:GMBH|LTD|PTE)(?=")|LTD(?= <)/.exec(header)![0];
+    expect(people(r.mapping)).not.toContain(legal);
+    expect(people(r.mapping).length).toBeGreaterThan(0);
+    expect(r.texts[0]).toContain(` ${legal}`);
+    expect(r.texts[0]).not.toMatch(/QUORVEX|NORVALE|TRADING|HARLOW/);
     expect(r.leaks.ok).toBe(true);
     roundTrips(r, [header]);
   });
@@ -43,7 +46,7 @@ describe('a company sender written in capitals (#80)', () => {
     expect(next.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
     expect(next.texts[0]).toMatch(/ Ltd\. 16 Marlow Quay/);
     expect(next.texts[1]).not.toMatch(/quorvex/i);
-    expect(people(next.mapping)).toEqual([]);
+    expect(people(next.mapping).filter((w) => /^(?:LTD|Ltd)$/.test(w))).toEqual([]);
     roundTrips(next, src);
   });
 
@@ -160,9 +163,9 @@ describe('a substitute host label written alone (#37)', () => {
     expect(unblind(`${sentence(north)} wrote.`, first.mapping).text).toBe('Northwind wrote.');
   });
 
-  it('C60: the label written with a space is ordinary prose: it stays and is not listed', () => {
+  it('C60: the label written with a space stays; each word capitalised it is listed in invented, in any other form not', () => {
     const answer = `${titled(audit, ' ')} says so; the ${audit.replace('-', ' ')} team, ${titled(audit, ' ').toUpperCase()}, ${titled(audit, '  ')} and ${titled(audit, '\n')}.`;
-    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
+    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [titled(audit, ' ')], collisions: [] });
   });
 
   it('C60: the label with its hyphen in another letter case stays and is not listed', () => {
@@ -192,7 +195,7 @@ describe('a substitute host label written alone (#37)', () => {
       ],
     };
     const answer = 'North-Consulting, North Consulting and south-studio wrote.';
-    expect(unblind(answer, mapping)).toEqual({ text: answer, invented: ['North-Consulting', 'south-studio'], collisions: [] });
+    expect(unblind(answer, mapping)).toEqual({ text: answer, invented: ['North-Consulting', 'North Consulting', 'south-studio'], collisions: [] });
   });
 
   it('C22/C60: streamed unblind restores labels exactly as one-shot unblind, in any chunking', () => {
@@ -276,10 +279,11 @@ describe('legal forms that are also names (#80, round 2)', () => {
   it.each([
     '"QUORVEX PTE" <billing_q@gmail.com>',
     '"HARLOW PTE" <harlow_pte@gmail.com>',
-  ])('C2: %s, a company only by its legal ending, is replaced at a public provider', (header) => {
+  ])('C2: %s at a public provider has its name replaced as before and its legal form kept', (header) => {
     const r = blind([header], { replaceWith: 'fake', known: [], seed: 'names' });
     expect(r.texts[0]).not.toMatch(/QUORVEX|HARLOW/);
-    expect(people(r.mapping)).toEqual([]);
+    expect(r.texts[0]).toMatch(/ PTE" </);
+    expect(people(r.mapping)).not.toContain('PTE');
     expect(r.leaks.ok).toBe(true);
     roundTrips(r, [header]);
   });
@@ -439,22 +443,6 @@ describe('capitals company senders, round 3 (#80)', () => {
     roundTrips(r, [text]);
   });
 
-  it.each([
-    ['From: NORVALE LTD <info@norvale.example>\nSubject: Your Norvale invoice\n\nThanks for choosing Norvale.', /Norvale|NORVALE/],
-    ['From: "NORVALE INC" <info@norvale.example>\n\nNorvale Inc. thanks you, and so does norvale.', /norvale/i],
-    ['From: "NORVALE CORP" <info@norvale.example>\n\nThanks from Norvale Corp.', /norvale/i],
-    ['From: "KESTREL TRADING GMBH" <info@kestrel.example>\n\nKestrel Trading GmbH, Kestrel Trading.', /kestrel/i],
-    ['From: "NORVALE LIMITED" <info@norvale.example>\n\nNorvale Limited and Norvale.', /norvale/i],
-    ['From: "NORVALE PTE. LTD." <info@norvale.example>\n\nNorvale Pte. Ltd. thanks you.', /norvale/i],
-    ['From: "NORVALE PTE" <info@norvale.example>\n\nNorvale Pte and Norvale.', /norvale/i],
-    ['From: "NORVALE LLP" <info@norvale.example>\n\nNorvale thanks you, norvale.', /norvale/i],
-  ])('C2: a capitals company sender is found again in the same call in any letter case: %s', (text, original) => {
-    const r = blind([text], { replaceWith: 'fake', known: [], seed: 'names' });
-    expect(r.texts[0]).not.toMatch(original);
-    expect(r.leaks).toEqual({ ok: true, hits: [], unenforced: [] });
-    roundTrips(r, [text]);
-  });
-
   it('C2: a sender ending in a two-letter legal form at a public provider is left as before, as the provider\'s own name', () => {
     const r = blind(['"NORVALE AG" <norvale_ag@gmail.com>'], { replaceWith: 'fake', known: [], seed: 'names' });
     expect(r.texts[0]).toMatch(/^"NORVALE AG" </);
@@ -589,5 +577,157 @@ describe('host labels, round 3 (#37)', () => {
     const next = later([restored], first.mapping);
     expect(next.texts[0]).toBe(restored);
     expect(next.leaks.ok).toBe(true);
+  });
+});
+
+/**
+ * #80 inputs from the review rounds, with the blind text this branch writes
+ * (`now`) and the text Blind 0.6.0 wrote for them (`was`, from `main`), seed
+ * `r4`. The two differ only where 0.6.0 replaced a legal form as a person word
+ * and in fakes drawn after it; the leak result differs only for the issue's
+ * footer, which 0.6.0 withheld.
+ */
+const AS_IN_060: Array<{ title: string; turns: string[][]; known?: KnownValue[]; now: string[][]; ok: boolean[]; was: string[][]; wasOk: boolean[] }> = [
+  { title: "a capitals sender, then its name in the next text", turns: [["From: \"NORVALE KESTREL LTD\" <info@harbourline.example>", "Ask Kestrel."]], known: undefined, now: [["From: \"RODNEY ASHBY LTD\" <info@brindle-works.example>", "Ask Ashby."]], ok: [true], was: [["From: \"RODNEY ASHBY JARVIS\" <info@brindle-works.example>", "Ask Ashby."]], wasOk: [true] },
+  { title: "one letter before the legal form, kept whole as before", turns: [["From: \"Q LTD\" <billing@quorvex.example>"]], known: undefined, now: [["From: \"Q RODNEY\" <billing@brindle-works.example>"]], ok: [true], was: [["From: \"Q RODNEY\" <billing@brindle-works.example>"]], wasOk: [true] },
+  { title: "one letter before the legal form at a public provider", turns: [["From: \"Q PTE\" <billing_q@gmail.com>"]], known: undefined, now: [["From: \"Q RODNEY\" <billing_q@gmail.com>"]], ok: [true], was: [["From: \"Q RODNEY\" <billing_q@gmail.com>"]], wasOk: [true] },
+  { title: "an LLC sender at a public provider", turns: [["From: \"NORVALE LLC\" <billing_n@gmail.com>", "Thanks for choosing Norvale."]], known: undefined, now: [["From: \"REDFERN LLC\" <billing_n@gmail.com>", "Thanks for choosing Norvale."]], ok: [false], was: [["From: \"REDFERN LLC\" <billing_n@gmail.com>", "Thanks for choosing Norvale."]], wasOk: [false] },
+  { title: "a sender named by an ordinary word", turns: [["From: \"WORK LTD\" <info@harbourline.example>", "We work every day."]], known: undefined, now: [["From: \"RODNEY LTD\" <info@brindle-works.example>", "We work every day."]], ok: [false], was: [["From: \"RODNEY ASHBY\" <info@brindle-works.example>", "We work every day."]], wasOk: [false] },
+  { title: "the name in a link", turns: [["From: NORVALE LTD <info@nv.example>\n\nUnsubscribe: https://links.mailer.example/norvale/unsubscribe?utm_source=norvale"]], known: undefined, now: [["From: RODNEY LTD <info@brindle-works.example>\n\nUnsubscribe: https://links.fernhill-services.example/rodney/unsubscribe?utm_source=rodney"]], ok: [true], was: [["From: RODNEY ASHBY <info@brindle-works.example>\n\nUnsubscribe: https://links.fernhill-services.example/rodney/unsubscribe?utm_source=rodney"]], wasOk: [true] },
+  { title: "the name in an image link", turns: [["From: NORVALE INC <info@nv.example>\n\nLogo: https://cdn.mailer.example/img/Norvale.png"]], known: undefined, now: [["From: RODNEY INC <info@brindle-works.example>\n\nLogo: https://cdn.fernhill-services.example/img/Rodney.png"]], ok: [true], was: [["From: RODNEY ASHBY <info@brindle-works.example>\n\nLogo: https://cdn.fernhill-services.example/img/Rodney.png"]], wasOk: [true] },
+  { title: "a PTE sender, then a later turn", turns: [["From: \"NORVALE PTE\" <info@nv.example>\n\nHello."], ["Norvale sent the invoice. NORVALE again."]], known: undefined, now: [["From: \"RODNEY PTE\" <info@brindle-works.example>\n\nHello."], ["Rodney sent the invoice. RODNEY again."]], ok: [true, true], was: [["From: \"RODNEY ASHBY\" <info@brindle-works.example>\n\nHello."], ["Rodney sent the invoice. RODNEY again."]], wasOk: [true, true] },
+  { title: "an LLP sender, then a later turn", turns: [["From: \"NORVALE LLP\" <info@nv.example>\n\nHello."], ["Norvale sent the invoice. NORVALE again."]], known: undefined, now: [["From: \"RODNEY LLP\" <info@brindle-works.example>\n\nHello."], ["Rodney sent the invoice. RODNEY again."]], ok: [true, true], was: [["From: \"RODNEY BAENA\" <info@brindle-works.example>\n\nHello."], ["Rodney sent the invoice. RODNEY again."]], wasOk: [true, true] },
+  { title: "the first word of a longer name", turns: [["From: \"NORVALE SUPPLY LTD\" <info@nv.example>\n\nThanks for choosing Norvale."]], known: undefined, now: [["From: \"RODNEY ASHBY LTD\" <info@brindle-works.example>\n\nThanks for choosing Rodney."]], ok: [true], was: [["From: \"RODNEY ASHBY JARVIS\" <info@brindle-works.example>\n\nThanks for choosing Rodney."]], wasOk: [true] },
+  { title: "a PTE. LTD. sender", turns: [["From: \"NORVALE PTE. LTD.\" <info@nv.example>\n\nNorvale Pte. Ltd. thanks you."]], known: undefined, now: [["From: \"RODNEY PTE. LTD.\" <info@brindle-works.example>\n\nRodney Pte. Ltd. thanks you."]], ok: [true], was: [["From: \"RODNEY ASHBY. JARVIS.\" <info@brindle-works.example>\n\nRodney Ashby. Jarvis. thanks you."]], wasOk: [true] },
+  { title: "a PLC sender", turns: [["From: \"NORVALE PLC\" <info@nv.example>\n\nNorvale PLC."]], known: undefined, now: [["From: \"REDFERN LABS\" <info@meadow-studio.example>\n\nRedfern LABS."]], ok: [true], was: [["From: \"REDFERN LABS\" <info@meadow-studio.example>\n\nRedfern LABS."]], wasOk: [true] },
+  { title: "an INC sender with its name in lower case", turns: [["From: \"NORVALE INC\" <info@nv.example>\n\nNorvale Inc. thanks you, and so does norvale."]], known: undefined, now: [["From: \"RODNEY INC\" <info@brindle-works.example>\n\nQuarrendon Inc. thanks you, and so does norvale."]], ok: [false], was: [["From: \"RODNEY ASHBY\" <info@brindle-works.example>\n\nFarrowdale Inc. thanks you, and so does norvale."]], wasOk: [false] },
+  { title: "a GMBH sender", turns: [["\"NORVALE TRADING GMBH\" <rechnung@norvale.example>\n\nNorvale Trading thanks you."]], known: undefined, now: [["\"RODNEY ASHBY GMBH\" <reginald@brindle-works.example>\n\nRodney Ashby thanks you."]], ok: [true], was: [["\"RODNEY ASHBY JARVIS\" <reginald@brindle-works.example>\n\nRodney Ashby thanks you."]], wasOk: [true] },
+  { title: "the issue footer after a capitals sender", turns: [["\"QUORVEX LTD\" <billing@quorvex.example>"], ["© 2026 Harlow Pte Ltd. 16 Marlow Quay, Singapore"]], known: [{"kind": "org", "value": "Harlow Pte Ltd."}], now: [["\"RODNEY LTD\" <billing@brindle-works.example>"], ["© 2026 Redfern Labs Ltd. 16 Marlow Quay, Singapore"]], ok: [true, true], was: [["\"RODNEY ASHBY\" <billing@brindle-works.example>"], ["© 2026 Redfern Labs Ltd. 16 Marlow Quay, Singapore"]], wasOk: [true, false] },
+];
+const LEGAL_WORD = /^(?:LTD\.?|LLC|LLP|INC\.?|GMBH|PLC|CORP\.?|PTE\.?|LIMITED)$/i;
+
+describe('capitals senders behave as in 0.6.0 except for their legal form (#80, round 4)', () => {
+  it.each(AS_IN_060)('C2/C21: $title', ({ turns, known, now, ok, was, wasOk }) => {
+    let mapping: Mapping | undefined;
+    turns.forEach((texts, i) => {
+      const r = blind(texts, { seed: 'r4', ...(mapping ? { mapping } : { replaceWith: 'fake' as const }), known: i > 0 && known ? known : [] });
+      mapping = r.mapping;
+      expect(r.texts).toEqual(now[i]);
+      expect(r.leaks.ok).toBe(ok[i]);
+      // Against 0.6.0: a word differs only where this branch keeps a legal form, or where both write a fake no input holds.
+      const input = texts.join('\n');
+      r.texts.forEach((text, t) => {
+        const a = text.split(/[\s"<>]+/);
+        const b = (was[i] as string[])[t]!.split(/[\s"<>]+/);
+        expect(a.length).toBe(b.length);
+        a.forEach((word, w) => {
+          if (word === b[w]) return;
+          const bare = (x: string): string => x.replace(/^[^\p{L}]+|[^\p{L}.]+$/gu, '');
+          expect(LEGAL_WORD.test(bare(word)) || (!input.includes(bare(word)) && !input.includes(bare(b[w]!)))).toBe(true);
+        });
+      });
+      // The leak result is 0.6.0's, except the issue's footer, which 0.6.0 withheld for a person hit on `Ltd.`.
+      expect(r.leaks.ok).toBe(known && i === turns.length - 1 ? true : wasOk[i]);
+      if (known && i === turns.length - 1) expect(wasOk[i]).toBe(false);
+      roundTrips(r, texts);
+    });
+  });
+
+  it('C2: a capitals sender never throws, whatever is left before its legal form', () => {
+    for (const name of ['Q LTD', 'Q PTE', 'LTD', 'PTE. LTD.', 'A B LTD', 'NORVALE , LTD']) {
+      for (const at of ['billing@quorvex.example', 'billing_q@gmail.com']) {
+        expect(() => blind([`From: "${name}" <${at}>`], { replaceWith: 'fake', known: [], seed: 'r4' })).not.toThrow();
+      }
+    }
+  });
+});
+
+describe('links, round 4 (#81)', () => {
+  const known = [{ kind: 'domain' as const, value: 'quorvex.example' }];
+
+  it('work stays linear in the number of held hosts a link repeats', () => {
+    const first = blind(['From: <ops@quorvex.example>'], { replaceWith: 'fake', known: [], seed: 'links' });
+    const link = (n: number): string => `https://t.payhost.example/${'quorvex.example/ops@haven.example/'.repeat(n)}`;
+    const hits = (n: number): string => `https://t.payhost.example/${'quorvex.example/'.repeat(n)}`;
+    const small = median(() => later([hits(10000)], first.mapping));
+    const large = median(() => later([hits(20000)], first.mapping));
+    expect(large).toBeLessThan(Math.max(3 * small, 50));
+    const out = later([link(3)], first.mapping);
+    expect(out.texts[0]).not.toMatch(/quorvex/);
+    expect(out.leaks.ok).toBe(true);
+  });
+
+  it('C2: an id with an escape inside it is scrambled as when written plainly, the escape kept as an escape', () => {
+    const plain = blind(['https://tracker.mailhub.example/r?id=71234567'], { replaceWith: 'fake', known: [], seed: 'links' });
+    const escaped = blind(['https://tracker.mailhub.example/r?id=712%334567'], { replaceWith: 'fake', known: [], seed: 'links' });
+    expect(plain.texts[0]).not.toContain('71234567');
+    const value = /id=(.*)$/.exec(escaped.texts[0]!)![1]!;
+    expect(value).toMatch(/^\d{3}%3\d\d{4}$/);
+    expect(decodeURIComponent(value)).not.toBe('71234567');
+    roundTrips(escaped, ['https://tracker.mailhub.example/r?id=712%334567']);
+  });
+
+  it('C2: an address inside an encoded link keeps the escape before it', () => {
+    const src = 'https://app.payhost.example/r?u=mailto%3Aops%40quorvex.example';
+    const r = blind([src], { replaceWith: 'fake', known, seed: 'links' });
+    expect(r.texts[0]).toMatch(/\?u=mailto%3A[a-z]+%40[a-z]+-[a-z]+\.example$/);
+    expect(r.texts[0]).not.toMatch(/quorvex/);
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [src]);
+  });
+
+  it('C2: overlapping held hosts fail closed, and a double-encoded escape is scrambled as in 0.6.0', () => {
+    const overlap = blind(['https://app.payhost.example/r?q=quorvex.example.example'], { replaceWith: 'fake', known: [...known, { kind: 'domain', value: 'example.example' }], seed: 'links' });
+    expect(overlap.leaks.ok).toBe(false);
+    expect(overlap.leaks.hits.map((h) => h.kind)).toEqual(['domain']);
+    const double = blind(['https://app.payhost.example/r%252Fquorvex%252Eexample'], { replaceWith: 'fake', known, seed: 'links' });
+    expect(double.texts[0]).toMatch(/\/r%25[0-9A-Za-z]{8,}%25[0-9A-Za-z]+$/);
+    expect(double.texts[0]).not.toMatch(/quorvex/);
+  });
+});
+
+describe('labels, round 4 (#37)', () => {
+  const first = blind(['From: Dana Mercer <dana@northwind.example>'], { replaceWith: 'fake', known: [], seed: 'org-domain' });
+  const label = first.mapping.pairs.find((p) => p.kind === 'domain' && p.real === 'northwind.example')!.fake.split('.')[0]!;
+  const spaced = label.split('-').map((w) => w[0]!.toUpperCase() + w.slice(1)).join(' ');
+
+  it('C60: a label inside a link blind reads without a scheme is never given back', () => {
+    const answer = `See other.example/?q=${label}&x=1 and harbourline.example/files/${label}`;
+    expect(unblind(answer, first.mapping)).toEqual({ text: answer, invented: [], collisions: [] });
+  });
+
+  it('C60: a label in a file name inside a link is no collision', () => {
+    expect(later([`Download https://other.example/files/${label}.pdf`], first.mapping).collisions).toEqual([]);
+  });
+
+  it('C60: the label with its hyphen comes back, and each word capitalised with a space is listed', () => {
+    expect(unblind(`the ${label} notification and ${spaced} says`, first.mapping)).toEqual({
+      text: `the northwind notification and ${spaced} says`,
+      invented: [spaced],
+      collisions: [],
+    });
+  });
+
+  it('C60: a pair\'s fake that reads as the spaced label is restored as that pair, not listed', () => {
+    const mapping: Mapping = { ...first.mapping, pairs: [...first.mapping.pairs, { kind: 'org', real: 'Quorvex Trading', fake: spaced }] };
+    expect(unblind(`${spaced} wrote.`, mapping)).toEqual({ text: 'Quorvex Trading wrote.', invented: [], collisions: [] });
+  });
+
+  it('work on labels stays linear in the number of labels and links', () => {
+    const answer = (n: number): string => `${label} a.b/c `.repeat(n);
+    const small = median(() => unblind(answer(20000), first.mapping));
+    const large = median(() => unblind(answer(40000), first.mapping));
+    expect(large).toBeLessThan(Math.max(3 * small, 50));
+    const b1 = median(() => later([answer(5000)], first.mapping));
+    const b2 = median(() => later([answer(10000)], first.mapping));
+    expect(b2).toBeLessThan(Math.max(3 * b1, 50));
+  });
+});
+
+describe('mixed-case senders, round 4 (#80)', () => {
+  it('C2: a sender not written entirely in capitals is read as in 0.6.0, its legal form a person word', () => {
+    const r = blind(['From: "Quorvex LTD" <billing@quorvex.example>'], { replaceWith: 'fake', known: [], seed: 'r4' });
+    expect(people(r.mapping)).toEqual(expect.arrayContaining(['Quorvex', 'LTD']));
+    expect(r.texts[0]).not.toMatch(/Quorvex|LTD/);
   });
 });
