@@ -262,6 +262,11 @@ describe('typed ids', () => {
     expect(found('Bad Luhn 4111 1111 1111 1112, no network 9111 1111 1111 1113, mixed 4111 1111-1111 1111.')).toEqual([]);
   });
 
+  it('finds both cards when a match runs into the next card', () => {
+    const cards = ['4111 1111 1111 1111', '5555 5555 5555 4444'];
+    expect(found(cards.join(' '))).toEqual(cards.map((card) => [card, 'card']));
+  });
+
   it('finds dashed SSNs and refuses the reserved ranges', () => {
     expect(found('SSN 123-45-6789 and 078-05-1120.')).toEqual([['123-45-6789', 'ssn'], ['078-05-1120', 'ssn']]);
     // Built from area, group and serial: an area of 666 or 9xx in a number's layout would read as a live Spanish number.

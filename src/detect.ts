@@ -1,7 +1,7 @@
 import { detectAddresses } from './address.js';
 import { detectAmounts, MAX_AMOUNT_DIGITS } from './amounts.js';
 import { detectDates } from './dates.js';
-import { foldLookalikes, skeleton } from './fold.js';
+import { foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import { detectIds } from './ids.js';
 import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, spacedAtoms } from './match.js';
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
@@ -1207,7 +1207,7 @@ function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
     return () => (m ??= make());
   };
   if (k.kind === 'phone') {
-    const digits = k.value.replace(/\D/g, '');
+    const digits = foldLookalikes(k.value).replace(/\D/g, '');
     const keys = [digits];
     for (let n = 3; n >= 1; n--) {
       if (COUNTRY_CODES.has(digits.slice(0, n)) && digits.length - n >= 7) {
@@ -1225,11 +1225,14 @@ function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
     // Every match writes the digits of one alternative with only separators between them.
     return { kind: k.kind, skel: false, exact: undefined, cased, find, space: 'digits', keys };
   }
-  // The text is read folded (see `foldLookalikes`), so the value is folded the same way.
+  // Build patterns and prefilter keys in the same form as detection input.
   const values = knownForms(k)
     .forms.slice()
     .sort((a, b) => b.length - a.length)
-    .map((f) => (textual ? skeleton(foldLookalikes(f)).text : foldLookalikes(f)));
+    .map((f) => {
+      const folded = foldLookalikes(f);
+      return textual ? skeleton(folded).text : stripInvisible(folded).normalize('NFC');
+    });
   const find = lazy(() => alternativesMatcher(values.map((v) => (v ? edged(v, spacedAtoms(v)) : [])), '', '', textual ? 'u' : 'iu'));
   const exact = stopWordValue(k.value) ? k.value : undefined;
   // `spacedAtoms` matches every character but whitespace as written, so each match holds every

@@ -816,11 +816,11 @@ export class Surrogates {
   }
 
   iban(raw: string, orig: string = raw): string {
-    const compact = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const value = compact(raw);
     return this.claimDigits('iban', orig, (n) => {
-      const fake = this.memoized(`iban|${compact}`, n, () => {
-        const country = compact.slice(0, 2);
-        const bban = this.digitsLike(compact.slice(4), false);
+      const fake = this.memoized(`iban|${value}`, n, () => {
+        const country = value.slice(0, 2);
+        const bban = this.digitsLike(value.slice(4), false);
         return country + this.ibanCheck(country, bban) + bban;
       });
       let i = 0;
@@ -930,8 +930,8 @@ export class Surrogates {
           break;
         }
         case 'iban': {
-          const key = `iban|${real.replace(/\s/g, '').toUpperCase()}`;
-          if (!this.memo.has(key)) this.memo.set(key, fake.replace(/\s/g, '').toUpperCase());
+          const key = `iban|${compact(foldLookalikes(real))}`;
+          if (!this.memo.has(key)) this.memo.set(key, compact(fake));
           break;
         }
         case 'id': {

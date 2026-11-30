@@ -217,7 +217,10 @@ export function detectIds(text: string): IdMatch[] {
   const push = (start: number, raw: string, scheme: IdScheme): void => {
     out.push({ start, end: start + raw.length, scheme });
   };
-  for (const { start, raw } of matches(CARD_RE, text)) {
+  const cards = new RegExp(CARD_RE);
+  for (let match = cards.exec(text); match; match = cards.exec(text)) {
+    const [raw] = match;
+    const start = match.index;
     // The pattern can run on into a following number ("4111 1111 1111 1111 12/28"), so try
     // every prefix that ends between digit groups, longest first, and keep the first valid card.
     for (let end = raw.length; end >= 13; end--) {
@@ -229,6 +232,7 @@ export function detectIds(text: string): IdMatch[] {
       if (new Set(cand.replace(/\d/g, '')).size > 1) continue;
       if (validCard(cand.replace(/\D/g, ''))) {
         push(start, cand, 'card');
+        cards.lastIndex = start + end;
         break;
       }
     }
