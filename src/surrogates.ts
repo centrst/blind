@@ -17,7 +17,23 @@ const ID_ATTEMPTS = 32;
 const TOKEN_RE = /\p{L}[\p{L}\p{M}'’]*/gu;
 const AT_RE = new RegExp(N.AT_SRC, 'i');
 const EMAIL_IN_URL = /([A-Za-z0-9._+-]+)(@|%40)((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/;
-const URL_TOKEN = new RegExp(`${EMAIL_IN_URL.source}|[A-Za-z0-9]{6,}|\\p{L}+`, 'gu');
+/**
+ * The pieces of a link's path, query or fragment: an address, a percent
+ * escape (`%2F`), which stays as it is so the link still decodes, a run of
+ * dotted labels that may be a host (`quorvex.example`, also inside an encoded
+ * link), then a run of six letters and digits or more, or a word.
+ */
+const URL_PIECE = new RegExp(`${EMAIL_IN_URL.source}|(%[0-9A-Fa-f]{2})|([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+)|[A-Za-z0-9]{6,}|\\p{L}+`, 'gu');
+
+/** A host as the labels before its registrable domain and that domain: `sns.tealcloud.example`, `northwind.co.uk`. */
+export function splitHost(h: string): { prefix: string; reg: string } {
+  const labels = h.split('.');
+  if (labels.length <= 2) return { prefix: '', reg: h };
+  const second = labels[labels.length - 2] as string;
+  const last = labels[labels.length - 1] as string;
+  const n = last.length === 2 && ['co', 'com', 'org', 'net', 'gov', 'ac', 'edu'].includes(second) ? 3 : 2;
+  return { prefix: labels.slice(0, labels.length - n).join('.'), reg: labels.slice(labels.length - n).join('.') };
+}
 
 export const asciiLower = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
@@ -76,6 +92,12 @@ export interface SurrogateOptions {
   texts?: readonly string[];
   /** The language of a value that says nothing about its own, when the caller does not give the text's. English if unset. */
   lang?: Lang;
+  /**
+   * Hosts the leak check looks for, in lower case: the ones this call and the
+   * earlier turns replace. One written inside a link's path or query is
+   * replaced there too, or the leak check would find it.
+   */
+  heldHosts?: ReadonlySet<string>;
 }
 
 export class Surrogates {
@@ -276,7 +298,9 @@ export class Surrogates {
    * on the first-name lists (`Sra. Lucía`).
    */
   registerPerson(text: string, around?: Lang, surname = false): void {
-    const toks = [...text.matchAll(TOKEN_RE)].map((m) => m[0]).filter((t) => this.nameWord(t) && !this.particle(t));
+    const words = [...text.matchAll(TOKEN_RE)].map((m) => m[0]);
+    const legal = this.legalForms(words);
+    const toks = words.filter((t) => this.nameWord(t) && !this.particle(t) && !legal.has(t));
     const comma = text.indexOf(',');
     const langs = nameLanguages(toks);
     toks.forEach((t, i) => {
@@ -335,14 +359,25 @@ export class Surrogates {
     return N.PARTICLES.has(key) && !(/^\p{Lu}/u.test(tok) && this.nameParticles.has(key));
   }
 
+  /**
+   * The words of a name that are legal forms (`Ltd` of `Quorvex Ltd`): they
+   * keep no fake and no pair, since a legal form is never a person word. A
+   * name made only of them was given in `known` as it is, and they are replaced.
+   */
+  private legalForms(words: readonly string[]): Set<string> {
+    const legal = words.filter((w) => this.nameWord(w) && N.legalForm(w));
+    return words.some((w) => this.nameWord(w) && !N.PARTICLES.has(w.toLowerCase()) && !N.legalForm(w)) ? new Set(legal) : new Set();
+  }
+
   /** Gives a known name its fakes up front, so email locals and slugs can use them. */
   prime(text: string, around?: Lang): void {
     const words = [...text.matchAll(TOKEN_RE)].map((m) => m[0]);
+    const legal = this.legalForms(words);
     for (const w of words) if (/^\p{Lu}/u.test(w) && N.PARTICLES.has(w.toLowerCase())) this.nameParticles.add(w.toLowerCase());
     if (words.length > 1) for (const w of words) if (/^\p{Lu}$/u.test(w)) this.nameLetters.add(w);
     this.registerPerson(text, around);
     for (const w of words) {
-      if (this.nameWord(w) && !this.particle(w)) this.tokenBase(w, w, true);
+      if (this.nameWord(w) && !this.particle(w) && !legal.has(w)) this.tokenBase(w, w, true);
     }
   }
 
@@ -358,10 +393,11 @@ export class Surrogates {
     // A name made only of particles ("Al", "De") was given in `known`: its words are replaced too.
     const words = text.match(TOKEN_RE) ?? [];
     const named = words.some((t) => this.nameWord(t) && !N.PARTICLES.has(t.toLowerCase()));
+    const legal = this.legalForms(words);
     // A one-letter word has no case habit of its own: in a name written in capitals ("O LI") its fake is written in capitals too.
     const shouted = habit(text) === 'upper';
     const out = text.replace(TOKEN_RE, (tok, offset: number) => {
-      if (!this.nameWord(tok) || (named && this.particle(tok))) return tok;
+      if (!this.nameWord(tok) || (named && this.particle(tok)) || legal.has(tok)) return tok;
       const origTok = asWritten ? orig.slice(asWritten[offset] as number, (asWritten[offset + tok.length - 1] as number) + 1) : tok;
       const fake = this.personToken(tok, origTok);
       return shouted && tok.length === 1 ? fake.toUpperCase() : fake;
@@ -459,24 +495,21 @@ export class Surrogates {
 
   // ------------------------------------------------------------ domain / email
 
-  private splitHost(h: string): { prefix: string; reg: string } {
-    const labels = h.split('.');
-    if (labels.length <= 2) return { prefix: '', reg: h };
-    const second = labels[labels.length - 2] as string;
-    const last = labels[labels.length - 1] as string;
-    const n = last.length === 2 && ['co', 'com', 'org', 'net', 'gov', 'ac', 'edu'].includes(second) ? 3 : 2;
-    return { prefix: labels.slice(0, labels.length - n).join('.'), reg: labels.slice(labels.length - n).join('.') };
-  }
-
-  /** "kestrel-consulting.example" in English, "asesoria-norte.example" in Spanish. */
+  /**
+   * "kestrel-consulting.example" in English, "asesoria-norte.example" in
+   * Spanish. Unblind gives the label back where a reply writes it alone
+   * (`North Consulting`), so a label the input already writes, with a hyphen
+   * or a space, is drawn again: that text would not come back as written.
+   */
   private genDomain(lang: Lang): string {
     const r = this.rng.misc;
     const { domainNouns, domainNames } = N.FAKES[lang];
     for (let i = 0; i < 300; i++) {
       const noun = r.pick(domainNouns);
       const name = r.pick(domainNames);
-      const d = `${lang === 'es' ? `${noun}-${name}` : `${name}-${noun}`}.example`;
-      if (this.free(d)) return this.take(d);
+      const label = lang === 'es' ? `${noun}-${name}` : `${name}-${noun}`;
+      const d = `${label}.example`;
+      if (this.free(d) && !this.inInput(label) && !this.inInput(label.replace('-', ' '))) return this.take(d);
     }
     return this.take(`${this.syllables().toLowerCase()}-${this.used.size}.example`);
   }
@@ -554,7 +587,7 @@ export class Surrogates {
   domain(host: string, around?: Lang): string {
     const h = host.toLowerCase().replace(/\.$/, '');
     if (this.opts.isAllowedHost(h)) return host;
-    const { prefix, reg } = this.splitHost(h);
+    const { prefix, reg } = splitHost(h);
     const lang = hostLanguage(h) ?? this.around(around);
     const key = `domain|${reg}`;
     let fakeReg = this.memo.get(key);
@@ -594,7 +627,7 @@ export class Surrogates {
     const key = `pub|${h}`;
     let out = this.memo.get(key);
     if (!out) {
-      const { prefix, reg } = this.splitHost(h);
+      const { prefix, reg } = splitHost(h);
       const name = `${prefix ? `${prefix}.` : ''}${reg.split('.')[0] as string}`;
       out = `${name}.example`;
       for (let i = 2; !this.free(out); i++) out = `${name}${i}.example`;
@@ -659,18 +692,49 @@ export class Surrogates {
     return this.claimPlain('url', orig, out);
   }
 
+  /**
+   * Whether the leak check looks for `host`: it, or a host it is under, is
+   * one this call or an earlier turn replaces (see `SurrogateOptions.heldHosts`).
+   */
+  private held(host: string): boolean {
+    const held = this.opts.heldHosts;
+    if (!held?.size) return false;
+    const labels = host.toLowerCase().split('.');
+    for (let i = 0; i < labels.length - 1; i++) if (held.has(labels.slice(i).join('.'))) return true;
+    return false;
+  }
+
+  /**
+   * A link's path, query or fragment with its private parts replaced. A
+   * percent escape stays as written, so the link still decodes, and a host
+   * the leak check looks for gets its fake host wherever it sits: as a path
+   * segment (`/i/quorvex.example/inv`) or inside an encoded link
+   * (`u=https%3A%2F%2Fsns.quorvex.example%2F`).
+   */
   private urlTokens(s: string, lang: Lang): string {
     if (!s) return s;
-    return s.replace(URL_TOKEN, (tok: string, local: string | undefined, at: string | undefined, dom: string | undefined, offset: number) => {
-      if (local !== undefined && at !== undefined && dom !== undefined) {
-        return this.address(local, at, dom, lang);
-      }
+    const word = (tok: string, offset: number): string => {
       const secretField = /[?&#](?:token|key|secret|code|auth)=$/iu.test(s.slice(Math.max(0, offset - 9), offset));
       const opaque = tok.length >= 20 && /[A-Z]/.test(tok) && /[a-z]/.test(tok) && (tok.match(/[a-z][A-Z]/g) ?? []).length >= 3;
       if ((/\d/.test(tok) || opaque || (secretField && tok.length >= 12)) && /^[A-Za-z0-9]+$/.test(tok)) return this.digitsLike(tok, false);
       const mapped = this.tokenFake.get(nameKey(tok));
       return mapped ? adaptCase(tok, mapped) : tok;
-    });
+    };
+    let out = '';
+    let at = 0;
+    for (const m of s.matchAll(URL_PIECE)) {
+      const [tok, local, sign, dom, escape, run] = m;
+      let rep: string;
+      if (local !== undefined && sign !== undefined && dom !== undefined) rep = this.address(local, sign, dom, lang);
+      else if (escape !== undefined) rep = escape;
+      else if (run !== undefined) {
+        // A run of labels that is not a held host is read word by word, as any other text of the link.
+        rep = this.held(run) ? this.domain(run, lang) : run.replace(/[A-Za-z0-9]{6,}|\p{L}+/gu, (w, offset: number) => word(w, m.index + offset));
+      } else rep = word(tok, m.index);
+      out += s.slice(at, m.index) + rep;
+      at = m.index + tok.length;
+    }
+    return out + s.slice(at);
   }
 
   // ----------------------------------------------------- phone / iban / id

@@ -7,7 +7,7 @@ import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, s
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
 import { literalPresence } from './literal-index.js';
 import { TextLanguage } from './language.js';
-import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
+import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, LEGAL, legalForm, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
 import { BlindError, isBlindErrorKind, type BlindErrorKind } from './errors.js';
 
@@ -105,6 +105,15 @@ const ORG_WORD = new RegExp(
   'u',
 );
 
+/**
+ * Whether a sender name is a company or team: it has a company word or legal
+ * suffix, or its last word is a legal form in any letter case, so `QUORVEX
+ * LTD` is a company as `Quorvex Ltd` is.
+ */
+function orgDisplay(display: string): boolean {
+  return ORG_WORD.test(display) || UNCASED_ORG.test(display) || legalForm(personTokens(display).at(-1) ?? '');
+}
+
 /** Reads address spans without looking for the display names beside them. */
 export function emailSpans(text: string): Span[] {
   const out: Span[] = [];
@@ -145,7 +154,7 @@ export const emailDetector: Detector = {
           const words = personTokens(display).filter((word) => !PARTICLES.has(word));
           if (words.length < 2 || !words.every((word) => mailbox.includes(skeleton(word).text)) || !personRun(display)) continue;
         }
-        const kind = ORG_WORD.test(display) || UNCASED_ORG.test(display) ? 'org' : 'person';
+        const kind = orgDisplay(display) ? 'org' : 'person';
         if (ctx.isAllowedHost(host) && (kind === 'org' || personTokens(display).length < 2 || !personRun(display))) continue;
         out.push({ start: s, end: e, kind, priority: PRIORITY.displayName });
       }
@@ -689,8 +698,6 @@ const ORG_LABEL_RE = new RegExp(String.raw`^(?:${phrases(`
   Razon social
 `)})[ \t]*:[ \t]*`, 'u');
 
-/** A legal suffix as a company writes it, in its own case. */
-const LEGAL = String.raw`(?:Ltd\.?|LTD\.?|Limited|LIMITED|L\.?L\.?C\.?|LLP|Inc\.?|INC\.?|GmbH|GMBH|PLC|Plc|Corp\.?|CORP\.?|Co\.|S\.L\.U\.?|S\.L\.?|S\.A\.U\.?|S\.A\.?|SLU|SL|SAU|SA|B\.V\.?|BV)`;
 /** A word of a company name: capitalised, all capitals, or written with digits or an ampersand (`H&M`). */
 const ORG_TOKEN = String.raw`\p{Lu}[\p{L}\p{M}\p{N}'’&\-]*`;
 const ORG_JOIN = String.raw`(?:&|and|y|e|de|del|la|las|los|of|the|for|el)`;
@@ -961,6 +968,16 @@ export function personTokens(value: string): string[] {
 }
 
 /**
+ * The words of a name without its legal forms (`Ltd` of `Quorvex Ltd` given
+ * as a person): a legal form is never a person word. A value made only of
+ * legal forms keeps them, since the caller gave it as it is.
+ */
+export function withoutLegalForms(toks: string[]): string[] {
+  const kept = toks.filter((t) => !legalForm(t));
+  return kept.length ? kept : toks;
+}
+
+/**
  * The words of a person's name that the leak check looks for alone. A particle
  * is not one, and neither is a word the name writes in lower case between two
  * capitalised ones: the `from` of `Anna from Notion` joins the name as `de`
@@ -968,7 +985,7 @@ export function personTokens(value: string): string[] {
  * starts or ends the name (`Dana mercer`, `dana mercer`) stays one.
  */
 export function nameWords(value: string): string[] {
-  const toks = personTokens(value);
+  const toks = withoutLegalForms(personTokens(value));
   const capital = toks.map((t) => /^\p{Lu}/u.test(t));
   const firstCapital = capital.indexOf(true);
   const lastCapital = capital.lastIndexOf(true);
@@ -990,6 +1007,8 @@ export function personForms(value: string): string[] {
       if (parts.length === 1 && form.length < 3 && !(form.length === 2 && unspaced(form[0]))) continue;
       // A stop word alone ("Hola" of "Hola Smith") is found as written or in capitals: see `knownParts`.
       if (parts.length === 1 && toks.length > 1 && NAME_STOP.has(form.toLowerCase())) continue;
+      // A legal form alone (`Ltd` of `Quorvex Ltd`) is never a person word: see `withoutLegalForms`.
+      if (parts.length === 1 && legalForm(form) && !toks.every(legalForm)) continue;
       forms.add(form);
     }
   }
@@ -1381,7 +1400,7 @@ export function nameTokens(names: string[]): string[] {
   for (const name of names) {
     for (const raw of name.split(/\s+/u)) {
       const tok = raw.replace(EDGE_PUNCT, '');
-      if (NAME_TOKEN.test(tok) && !NAME_STOP.has(tok.toLowerCase())) out.add(tok);
+      if (NAME_TOKEN.test(tok) && !NAME_STOP.has(tok.toLowerCase()) && !legalForm(tok)) out.add(tok);
     }
   }
   return [...out];

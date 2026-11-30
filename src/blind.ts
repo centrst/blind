@@ -1,18 +1,18 @@
 import { AmountPlan, amountKey, detectPercents, freeAmountFake, parseNumber, type AmountOcc } from './amounts.js';
 import { dateKey, freeDateFake, shiftOcc, type DateOcc } from './dates.js';
-import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
+import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost, withoutLegalForms } from './detect.js';
 import { detectionText, foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import type { IdMeta } from './ids.js';
 import { TextLanguage, type Lang } from './language.js';
 import { checkLeaks, denyDomains, shortTextLeaks, type Original } from './leaks.js';
-import { DEFAULT_ALLOW_DOMAINS, ORG_SUFFIX, PARTICLES } from './names.js';
+import { DEFAULT_ALLOW_DOMAINS, legalForm, ORG_SUFFIX, PARTICLES } from './names.js';
 import { Rng } from './prng.js';
 import { gluedPrefixBefore, unspaced } from './script.js';
 import { checkMapping, collisions, KINDS } from './mapping.js';
 import { placeholderLiterals, Placeholders, RandomFakes, REPLACE_MODES } from './replace.js';
 import { PairLog } from './pairlog.js';
 import { placeholderIdentities } from './identities.js';
-import { asciiLower, Surrogates } from './surrogates.js';
+import { asciiLower, splitHost, Surrogates } from './surrogates.js';
 import { findSuspects } from './suspects.js';
 import type { BlindOptions, BlindResult, Collision, DetectContext, Kind, KnownKind, KnownValue, Mapping, Pair, ReplaceWith, Span } from './types.js';
 import { BlindError, checkLimit, guard, InputTooLargeError, MAX_TEXT_LENGTH } from './errors.js';
@@ -209,6 +209,9 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     // A kept kind's value from an earlier pair (a host of a replaced address) stays as written, so it is not looked for.
     // Nor is a value blind could write a pair for and cannot look for: the one letter of a name given with an
     // initial, what a caller's detector marked. Refused like a caller's entry, it would end the conversation.
+    // Nor is a person word that is a legal form alone (`LTD`), which a mapping from an earlier version can hold from a
+    // company sender written in capitals: looked for, every later `Ltd.` would be a name.
+    if (p.kind === 'person' && legalForm(p.real)) continue;
     if (kind && !keep.has(p.kind) && !(kind === 'domain' && isAllowedHost(p.real)) && !knownFault({ kind, value: p.real })) carried.push({ kind, value: p.real });
   }
   const known: KnownValue[] = [...given, ...carried];
@@ -271,7 +274,22 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const log = new PairLog(mode === 'placeholder' ? [] : (prev?.pairs ?? []));
   // A fake follows the language of its value, or else of the text around it.
   const lang = new TextLanguage(folded, spansByText);
-  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call });
+  // The hosts the leak check will look for, so a link that writes one in its path or query gets it replaced there too.
+  // With each its registrable domain, which the mapping holds from now on: `tealcloud.example` of `sns.tealcloud.example`.
+  const heldHosts = new Set<string>();
+  const hold = (host: string | undefined): void => {
+    const h = host?.trim().toLowerCase().replace(/\.$/, '');
+    if (h && !isAllowedHost(h)) heldHosts.add(h).add(splitHost(h).reg);
+  };
+  for (const k of known) if (k.kind === 'domain') hold(k.value);
+  active.forEach((spans, ti) => {
+    for (const s of spans) {
+      if (s.kind !== 'domain' && (keep.has('domain') || (s.kind !== 'email' && s.kind !== 'url'))) continue;
+      const real = stripInvisible((folded[ti] as string).slice(s.start, s.end));
+      hold(s.kind === 'domain' ? real : s.kind === 'email' ? emailHost(real) : urlHost(real));
+    }
+  });
+  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call, heldHosts });
   // Placeholders already written in this call's texts or an earlier turn's keep their numbers to themselves.
   const literals = mode === 'placeholder' ? [...new Set([...(prev?.literals ?? []), ...placeholderLiterals([...texts, ...folded])])] : [];
   const placeholders = new Placeholders(mode === 'placeholder' ? (prev?.pairs ?? []) : [], literals);
@@ -343,7 +361,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     // its words, which every surviving copy of the full name contains, so one leak is one hit.
     // A stop word or particle among them counts as written or in capitals, and only when the name writes it capitalised, and so does a one-letter part.
     // A two-letter part counts in lower case too, where the text's language does not write it as a word.
-    const toks = k.kind === 'person' ? personTokens(k.value).filter((tok) => knownPart(tok) || !stopWordValue(tok)) : [];
+    const toks = k.kind === 'person' ? withoutLegalForms(personTokens(k.value)).filter((tok) => knownPart(tok) || !stopWordValue(tok)) : [];
     if (k.kind === 'person' && toks.length > 0 && personTokens(k.value).length > 1) {
       for (const tok of toks) {
         // A one-letter part ("J." of "J. Orvane") is checked as its letter, as written or in capitals.

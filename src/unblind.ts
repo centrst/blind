@@ -3,10 +3,11 @@ import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
 import { emailSpans, resolveSpans } from './detect.js';
 import { foldLookalikes } from './fold.js';
 import { PLACEHOLDER_RE } from './replace.js';
-import { fakeFinder, FLEX_MIN, flexFinder, flexKey, flexRestore, literalFinder } from './match.js';
+import { esc, fakeFinder, FLEX_MIN, flexFinder, flexKey, flexRestore, literalFinder } from './match.js';
 import { PairLog } from './pairlog.js';
-import { asciiLower, Surrogates } from './surrogates.js';
-import type { Collision, Mapping, ReplaceWith, Span, UnblindOptions, UnblindResult } from './types.js';
+import { asciiLower, splitHost, Surrogates } from './surrogates.js';
+import { title } from './case.js';
+import type { Collision, Mapping, Pair, ReplaceWith, Span, UnblindOptions, UnblindResult } from './types.js';
 import { BlindError, checkLimit, guard, InputTooLargeError, MAX_TEXT_LENGTH } from './errors.js';
 import { checkMapping, collisions } from './mapping.js';
 
@@ -27,6 +28,8 @@ interface Prepared {
   log: PairLog;
   /** Where a fake of the mapping is written in a text. */
   findPairs: (text: string) => Array<[number, number]>;
+  /** Where a substitute domain's label is written alone, with what it gives back: see `domainLabels`. */
+  findLabels: (text: string) => Array<[number, number, string | null]>;
   /** Where a phone, IBAN or id fake is written in another layout, with its key in `flexReal`. */
   findFlex: (text: string) => Array<[number, number, string]>;
   /** The real value behind a phone, IBAN or id fake, by the fake's letters and digits. */
@@ -52,7 +55,7 @@ type Candidate = Span & {
   /** Where the value and anything it reads around it begin and end. */
   outerStart: number;
   outerEnd: number;
-} & ({ what: 'pair' } | { what: 'flex'; real: string } | { what: 'invented' } | { what: 'amount'; occ: AmountOcc } | { what: 'date'; occ: DateOcc });
+} & ({ what: 'pair' } | { what: 'label'; real: string } | { what: 'flex'; real: string } | { what: 'invented' } | { what: 'amount'; occ: AmountOcc } | { what: 'date'; occ: DateOcc });
 
 /** Checks `mapping` and builds the lookups every restore of it reads. Throws `invalid-mapping` with the field when it is not valid. */
 function prepare(mapping: Mapping): Prepared {
@@ -107,11 +110,66 @@ function prepare(mapping: Mapping): Prepared {
   }
   for (const key of shared) flexReal.delete(key);
   const findFlex = flexFinder([...flexReal.keys()]);
+  const findLabels = placeholders ? () => [] : domainLabels(textPairs);
   const longest = pairs.reduce((n, p) => Math.max(n, p.fake.length), 0);
   // In another layout a fake takes up to two separators after each letter or digit.
   const longestFlex = 3 * [...flexReal.keys()].reduce((n, k) => Math.max(n, k.length), 0);
   const keep = new Set(mapping.keep ?? []);
-  return { mapping: { factor, dayShift, dateOrder, refYear }, mode, keptAmounts: keep.has('amount'), keptDates: keep.has('date'), log, findPairs, findFlex, flexReal, fakeWords, amountExact, amountByValue, dateExact, dateAnyCase, collisions: collisions(mapping), holdback: Math.max(longest, longestFlex, 80) + 8 };
+  return { mapping: { factor, dayShift, dateOrder, refYear }, mode, keptAmounts: keep.has('amount'), keptDates: keep.has('date'), log, findPairs, findLabels, findFlex, flexReal, fakeWords, amountExact, amountByValue, dateExact, dateAnyCase, collisions: collisions(mapping), holdback: Math.max(longest, longestFlex, 80) + 8 };
+}
+
+/** A label of a substitute host blind draws: two or more words of letters joined by hyphens (`north-consulting`). */
+const DRAWN_LABEL = /^\p{L}{2,}(?:-\p{L}{2,})+$/u;
+const titleWords = (label: string, join: string): string => label.split('-').map(title).join(join);
+
+/**
+ * Where a substitute domain's label is written alone, as a word of its own
+ * (`your north-consulting address`, `North Consulting says`), and what it
+ * gives back: the label of the real domain's registrable part, or null when
+ * it stays as written and is listed in `invented`.
+ *
+ * Only a label blind draws counts (two words or more joined by a hyphen, from
+ * its own lists), never a one-word label, which may be an ordinary word (#72).
+ * It comes back in the four forms a reply writes it in: as blind wrote it, in
+ * capitals, each word capitalised, and each word capitalised with a space for
+ * the hyphen. `north-consulting` for `siteaudit.example` gives `siteaudit`,
+ * `SITEAUDIT`, `Siteaudit` and `Siteaudit`; for `site-audit.example`
+ * `site-audit`, `SITE-AUDIT`, `Site-Audit` and `Site Audit`. Any other form
+ * (`north consulting`, `NORTH CONSULTING`) stays and is listed. So does every
+ * form of a label two real domains share, or one some real value of the
+ * mapping is written as, since the reply may then mean that value. The first
+ * pair with a label decides it, as for every other fake. Placeholders have no
+ * labels.
+ */
+function domainLabels(pairs: readonly Pair[]): (text: string) => Array<[number, number, string | null]> {
+  const labelOf = (host: string): string => (splitHost(host.toLowerCase().replace(/\.$/, '')).reg.split('.')[0] ?? '');
+  const reals = new Set(pairs.map((p) => p.real.toLowerCase()));
+  const labels = new Map<string, string | null>();
+  for (const p of pairs) {
+    if (p.kind !== 'domain') continue;
+    const fake = labelOf(p.fake);
+    const real = labelOf(p.real);
+    if (!DRAWN_LABEL.test(fake) || !real || real === fake) continue;
+    const had = labels.get(fake);
+    if (had === undefined) labels.set(fake, reals.has(fake) || reals.has(fake.replaceAll('-', ' ')) ? null : real);
+    else if (had !== real) labels.set(fake, null);
+  }
+  if (labels.size === 0) return () => [];
+  const forms = [...labels.keys()].flatMap((l) => [l, l.replaceAll('-', ' ')]).sort((a, b) => b.length - a.length).map(esc);
+  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}_.@-])(?:${forms.join('|')})(?![\p{L}\p{N}\p{M}_@-]|\.[\p{L}\p{N}])`, 'giu');
+  return (text) => [...text.matchAll(re)].map((m): [number, number, string | null] => {
+    const lit = m[0];
+    const fake = lit.toLowerCase().replaceAll(' ', '-');
+    const real = labels.get(fake);
+    let back: string | null = null;
+    if (real) {
+      if (lit === fake) back = real;
+      else if (lit === fake.toUpperCase()) back = real.toUpperCase();
+      else if (lit === titleWords(fake, '-')) back = titleWords(real, '-');
+      else if (lit === titleWords(fake, ' ')) back = titleWords(real, ' ');
+    }
+    return [m.index, m.index + lit.length, back];
+  });
 }
 
 /** Every span unblind might rewrite in `text`, before overlaps are resolved. */
@@ -125,6 +183,9 @@ function candidates(text: string, prep: Prepared): Candidate[] {
     // Written as the mapping has it, a fake is a pair above.
     if (prep.log.knows(text.slice(start, end))) continue;
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
+  }
+  for (const [start, end, real] of prep.findLabels(text)) {
+    out.push({ ...at(start, end), ...(real === null ? { what: 'invented' as const } : { what: 'label' as const, real }), kind: 'domain', priority: 97 });
   }
   const pairSpans = out.filter((c) => c.what === 'pair');
   if (prep.mode === 'placeholder') {
@@ -166,6 +227,9 @@ function rewrite(text: string, prep: Prepared, invented: string[], found = candi
     switch (s.what) {
       case 'pair':
         rep = prep.log.restore(lit) ?? null;
+        break;
+      case 'label':
+        rep = s.real;
         break;
       case 'flex':
         rep = flexRestore(lit, s.real);

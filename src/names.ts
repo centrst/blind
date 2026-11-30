@@ -314,6 +314,17 @@ export const IBAN_LENGTHS: Record<string, number> = {
 // Try each whitespace run once, rather than retrying at every space in it.
 export const ORG_SUFFIX = /(?<![\s,])(?:,[ \t]*|[ \t]+)(?:S\.?L\.?U?\.?|S\.?A\.?|S\.?L\.?P\.?|Inc\.?|L\.?L\.?C\.?|Ltd\.?|Limited|GmbH|Corp\.?|B\.?V\.?)$/i;
 
+/** A legal suffix as a company writes it, in its own case. */
+export const LEGAL = String.raw`(?:Ltd\.?|LTD\.?|Limited|LIMITED|L\.?L\.?C\.?|LLP|Inc\.?|INC\.?|GmbH|GMBH|PLC|Plc|Corp\.?|CORP\.?|Co\.|S\.L\.U\.?|S\.L\.?|S\.A\.U\.?|S\.A\.?|SLU|SL|SAU|SA|B\.V\.?|BV)`;
+
+const LEGAL_WORD = new RegExp(String.raw`^(?:${LEGAL}|AG|Pte\.?)$`, 'i');
+
+/**
+ * Whether `word` is a legal form on its own (`Ltd`, `LTD.`, `LLC`, `GmbH`,
+ * `Pte`), in any letter case. It is never a word of a person's name.
+ */
+export const legalForm = (word: string): boolean => LEGAL_WORD.test(word.trim());
+
 /** The at sign, or the ways mail gets it encoded: %40 and HTML entities. */
 export const AT_SRC = String.raw`(?:@|%40|&#0*64;|&#x0*40;|&commat;)`;
 
