@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { blind, unblind } from '../src/index.js';
+
+const cases = [
+  ['surname next to an address-derived forename', 'Thank you!\n\nRosalinda Quenby\n\nPractice Manager\n\nrosalinda@harborclinic.example', /Rosalinda|Quenby/i],
+  ['short company name', 'NORTHWIND TRADING GT,\nfactura emitida por NORTHWIND TRADING GT, SL', /Northwind|Trading/i],
+  ['comma in a labeled name', 'Patient: Quenby, Rosalinda', /Quenby|Rosalinda/i],
+  ['comma in a display name', 'De: Quenby, Rosalinda <rq@ostranda-dental.example>', /Quenby|Rosalinda/i],
+  ['public mailbox display name', 'Peregrine Fairweather <pfw_88@gmail.com> will call.', /Peregrine|Fairweather/i],
+  ['lower-case display name corroborated by the mailbox', 'bartolomé quenby <QUENBY.BARTOLOME@VELORIA.EXAMPLE>', /bartolomé|quenby/i],
+  ['upper-case title', 'DR. Ezpeleta is away until Friday.', /Ezpeleta/i],
+  ['upper-case closing name with particles', 'Regards,\nROSALINDA VAN DER KLEEFSMA', /Rosalinda|Kleefsma/i],
+  ['punctuated company suffix', 'Company: Calderwen L.L.C.', /Calderwen/i],
+  ['nonbreaking phone separators', 'Tel: 755\u00a0345\u00a0678', /345\u00a0678/],
+  ['Spanish landline grouping', 'Teléfono: ' + ['91', '581', '45', '35'].join(' '), /581 45 35/],
+  ['internationalized mailbox', 'Escribe a iñaki.núñez@larrañaga-asesores.example hoy', /iñaki|núñez|larrañaga/i],
+  ['bare domain after a web cue', 'See veloria.es for details', /veloria\.es/i],
+  ['letter-only URL credential', 'https://veloria.example/reset?token=qRXtqGnxiCscZkbPCDUnSBHk', /qRXtqGnxiCscZkbPCDUnSBHk/],
+  ['Spanish address with a penthouse unit', 'Envíalo a C/ Robledillar, 55, ático, 26142 Olmedaria.', /Robledillar|26142|Olmedaria/i],
+  ['US address spelling out the state', 'Mail it to 4417 Hollowmere Rd, Marrowdale, Oregon 97399.', /Hollowmere|Marrowdale|Oregon|97399/i],
+  ['lower-case IBAN', 'IBAN: es91 2100 0418 4502 0005 1332', /2100 0418 4502 0005 1332/],
+  ['dotted card number', 'Card: 4111.1111.1111.1111', /4111\.1111\.1111\.1111/],
+  ['hyphen after a reference label', 'NHC - 3774', /3774/],
+  ['SSN after an intervening verb', 'My SSN is 241 34 7960.', /241 34 7960/],
+  ['dated reference', 'Expediente 2025-03-14/0042', /2025-03-14|0042/],
+  ['name fields in a vCard', 'BEGIN:VCARD\nN:Quenby;Rosalinda;;;\nFN:Rosalinda Quenby\nEND:VCARD', /Quenby|Rosalinda/i],
+  ['address fields in a vCard', 'BEGIN:VCARD\nADR;TYPE=HOME:;;Calle Robledillar 55;Olmedaria;;26142;España\nEND:VCARD', /Robledillar|Olmedaria|26142/i],
+  ['bracketed email spelling', 'Contact: lenora [at] velvet-harbor [dot] example', /lenora|velvet-harbor/i],
+  ['login after an explicit cue', 'Log in as jpemberton with the usual password.', /jpemberton/i],
+  ['invisible character inside a name', 'Patient: Rosalinda Quen\u200bby', /Rosalinda|Quen\u200bby/i],
+  ['decomposed accents after a title', 'Dr. Nu\u0301n\u0303ez', /Nu\u0301n\u0303ez/i],
+] as const;
+
+describe.each(['fake', 'placeholder'] as const)('reported redaction misses in %s mode', (replaceWith) => {
+  it.each(cases)('C2: replaces %s and restores the original spelling', (_shape, text, original) => {
+    const out = blind([text], { seed: 'redaction-regressions', replaceWith, keep: ['date'] });
+    expect(out.texts[0]).not.toMatch(original);
+    expect(out.leaks.ok).toBe(true);
+    expect(unblind(out.texts[0]!, out.mapping).text).toBe(text);
+  });
+});
+
+it('C21: a previously mapped surname does not prevent a fresh full recipient from being replaced', () => {
+  const earlier = blind(['Eulalia Quenby <eulalia@quillonlegal.example>'], { seed: 'redaction-regressions' });
+  const text = 'Dirección de envío:\nRosalinda Quenby\ncalle Cerrajosa, 1\n01953 Navalbruma';
+  const result = blind([text], { mapping: earlier.mapping });
+  expect(result.texts[0]).not.toMatch(/Rosalinda|Quenby/);
+  expect(result.leaks.ok).toBe(true);
+  expect(unblind(result.texts[0]!, result.mapping).text).toBe(text);
+});

@@ -312,7 +312,7 @@ export const IBAN_LENGTHS: Record<string, number> = {
 
 /** The legal form a company name may end in ("S.L.", "Inc.", "GmbH"), with the space before it. */
 // Try each whitespace run once, rather than retrying at every space in it.
-export const ORG_SUFFIX = /(?<!\s)\s+(?:S\.?L\.?U?\.?|S\.?A\.?|S\.?L\.?P\.?|Inc\.?|LLC|Ltd\.?|GmbH|Corp\.?|B\.?V\.?)$/i;
+export const ORG_SUFFIX = /(?<![\s,])(?:,[ \t]*|[ \t]+)(?:S\.?L\.?U?\.?|S\.?A\.?|S\.?L\.?P\.?|Inc\.?|L\.?L\.?C\.?|Ltd\.?|Limited|GmbH|Corp\.?|B\.?V\.?)$/i;
 
 /** The at sign, or the ways mail gets it encoded: %40 and HTML entities. */
 export const AT_SRC = String.raw`(?:@|%40|&#0*64;|&#x0*40;|&commat;)`;

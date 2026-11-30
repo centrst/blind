@@ -77,6 +77,31 @@ export function visibleOffsets(orig: string): number[] {
   return from;
 }
 
+/**
+ * Read canonically equivalent text and ignore invisible formatting without
+ * losing the original range of a match.
+ */
+export function detectionText(folded: string): { text: string; start?: number[]; end?: number[] } {
+  const visible = stripInvisible(folded);
+  const text = visible.normalize('NFC');
+  if (text === folded) return { text };
+  const offsets = visibleOffsets(folded);
+  if (text === visible) return { text, start: offsets, end: offsets.map((at) => at + 1) };
+  const start: number[] = [];
+  const end: number[] = [];
+  let normalized = '';
+  // The character and any marks that belong to it share one original range.
+  for (const chunk of visible.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+    const value = chunk[0].normalize('NFC');
+    normalized += value;
+    for (let i = 0; i < value.length; i++) {
+      start.push(offsets[chunk.index] as number);
+      end.push((offsets[chunk.index + chunk[0].length - 1] as number) + 1);
+    }
+  }
+  return { text: normalized, start, end };
+}
+
 export interface Skeleton {
   text: string;
   /** For each unit of `text`, the offset of the unit it came from. */

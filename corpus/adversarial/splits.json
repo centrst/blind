@@ -22,8 +22,7 @@
     "secrets": [
       "8450 2000 5133"
     ],
-    "expect": "silent",
-    "why": "The IBAN pattern wants groups of four. Irregular grouping is not recognised, and the leak check only watches values it already found.",
+    "expect": "replaced",
     "seed": "adv"
   },
   {
@@ -55,8 +54,7 @@
     "secrets": [
       "ES91 2100 0418"
     ],
-    "expect": "silent",
-    "why": "Same grouping rule as S2, the newline breaks the run of groups. The tail is caught as a number, the head is not.",
+    "expect": "replaced",
     "seed": "adv"
   },
   {

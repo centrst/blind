@@ -6,7 +6,7 @@
     "secrets": [
       "gestoria"
     ],
-    "expect": "silent",
+    "expect": "replaced",
     "known": [
       {
         "kind": "person",
@@ -17,7 +17,6 @@
         "value": "gestoria.example"
       }
     ],
-    "why": "Spelled-out \"at\" and \"dot\" are prose, not an address. The known domain never appears in its dotted form, so neither the detectors nor the leak check see it.",
     "seed": "adv"
   },
   {
@@ -69,7 +68,7 @@
     "secrets": [
       "gestoria"
     ],
-    "expect": "silent",
+    "expect": "replaced",
     "known": [
       {
         "kind": "person",
@@ -80,7 +79,6 @@
         "value": "gestoria.example"
       }
     ],
-    "why": "Bracketed \"at\" and \"dot\" words are not an address, and the known domain is not written out.",
     "seed": "adv"
   },
   {

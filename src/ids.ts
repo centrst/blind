@@ -197,7 +197,7 @@ export function parseIpv6(s: string): number[] | null {
 
 // -------------------------------------------------------------------- detection
 
-const SEP = String.raw`[ \-]`;
+const SEP = String.raw`[ .\-]`;
 const CARD_RE = new RegExp(String.raw`(?<![\p{L}\p{N}\-.])\d{4}(?:${SEP}?\d{2,4}){2,4}(?:${SEP}?\d{1,3})?(?![\p{L}\p{N}]|[\-.]\d)`, 'gu');
 const SSN_RE = /(?<![\p{L}\p{N}\-.])\d{3}-\d{2}-\d{4}(?![\p{L}\p{N}]|[-.]\d)/gu;
 const DNI_RE = /(?<![\p{L}\p{N}\-.])\d{1,2}\.?\d{3}\.?\d{3}[ \-]?[A-Za-z](?![\p{L}\p{N}])/gu;

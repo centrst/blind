@@ -121,6 +121,8 @@ describe('corpus evidence', () => {
     expect(survives('email', 'ana@x.example', 'write to ana@x.example')).toBe(true);
     expect(survives('person', 'Ana Ruiz', 'Hola Ruiz')).toBe(true);
     expect(survives('person', 'Ana Ruiz', 'Hola Clara')).toBe(false);
+    expect(survives('person', 'Dr. Imogen Tate', 'Dr. Dana Mercer')).toBe(false);
+    expect(survives('person', 'Dr. Imogen Tate', 'Dr. Imogen Mercer')).toBe(true);
     expect(containsWord('Banana split', 'Ana')).toBe(false);
   });
 });
