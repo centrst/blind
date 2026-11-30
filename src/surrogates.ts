@@ -32,6 +32,27 @@ const LOCAL_ESCAPE = /^%(?:2[BbEeDd]|5[Ff]|3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa])$/
 const LINK_AT = /@|%40/g;
 const HOST_AFTER = /(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/y;
 const ANY_ESCAPE = /^%[0-9A-Fa-f]{2}$/;
+/**
+ * Whether the escapes ending at `i` in `s` end a whole UTF-8 character
+ * (`%E2%82%AC`): then the last of them is a real escape, not a bare `%`
+ * before two hex letters (`100%dana`).
+ */
+function utf8EndsAt(s: string, i: number): boolean {
+  let from = i;
+  for (let n = 0; n < 4 && from >= 3 && ANY_ESCAPE.test(s.slice(from - 3, from)); n++) {
+    from -= 3;
+    try {
+      decodeURIComponent(s.slice(from, i));
+      return true;
+    } catch {
+      // Not a whole character yet: try one escape more.
+    }
+  }
+  return false;
+}
+
+/** Letters and digits glued after a held host in a link. */
+const GLUED = /[A-Za-z0-9]+/y;
 const LOCAL_CHAR = /^[A-Za-z0-9._+-]$/;
 /** A query or fragment field whose value is a secret as a whole: `token=`, `key=`, `secret=`, `code=`, `auth=`. */
 const SECRET_FIELD = /([?&#](?:token|key|secret|code|auth)=)([^&#]*)/giu;
@@ -161,6 +182,7 @@ export class Surrogates {
   private readonly log: PairLog;
   private lowerTexts: string[] | undefined;
   private heldFinder: ((text: string) => Array<[number, number]>) | undefined;
+  private inputLabels: Set<string> | undefined;
 
   constructor(
     root: Rng,
@@ -180,6 +202,33 @@ export class Surrogates {
   private take(c: string): string {
     this.used.add(asciiLower(c));
     return c;
+  }
+
+  /**
+   * Whether an input text writes the host label `label` (two words and a
+   * hyphen) as two words of its own joined by a hyphen, a non-breaking one
+   * (U+2011) too, in any letter case, alone or inside a longer chain
+   * (`north-consulting-group`). The pairs are gathered once per call, so a
+   * long text is read once however many labels are drawn.
+   */
+  private labelInInput(label: string): boolean {
+    if (!this.inputLabels) {
+      this.inputLabels = new Set();
+      const letter = /\p{L}/u;
+      for (const t of this.opts.texts ?? []) {
+        // From each hyphen, the letters on both sides: each character is read a bounded number of times.
+        const hyphens = /[-\u2011]/g;
+        for (let m = hyphens.exec(t); m; m = hyphens.exec(t)) {
+          const i = m.index;
+          let a = i;
+          while (a > 0 && letter.test(t[a - 1] as string)) a--;
+          let z = i + 1;
+          while (z < t.length && letter.test(t[z] as string)) z++;
+          if (a < i && z > i + 1) this.inputLabels.add(`${t.slice(a, i)}-${t.slice(i + 1, z)}`.toLowerCase());
+        }
+      }
+    }
+    return this.inputLabels.has(label.toLowerCase());
   }
 
   /** True when unblind would find `fake` in an input text as it stands. */
@@ -542,7 +591,7 @@ export class Surrogates {
       const label = lang === 'es' ? `${noun}-${name}` : `${name}-${noun}`;
       const d = `${label}.example`;
       // With a non-breaking hyphen (U+2011) the label is the same word to unblind.
-      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.inInput(label) && !this.inInput(label.replace('-', '\u2011'))) return this.take(d);
+      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.labelInInput(label)) return this.take(d);
     }
     return this.take(`${this.syllables().toLowerCase()}-${this.used.size}.example`);
   }
@@ -776,7 +825,8 @@ export class Surrogates {
    */
   private linkStretch(s: string, lang: Lang): string {
     if (!s) return s;
-    type Piece = { start: number; end: number; rep: () => string };
+    /** A stretch to replace; an address read below also keeps where its at sign is, its at sign and its host. */
+    type Piece = { start: number; end: number; rep: () => string; at?: number; sign?: string; dom?: string };
     const pieces: Piece[] = [];
     const dec = decodeLink(s);
     const held = this.opts.heldHosts?.size
@@ -806,7 +856,7 @@ export class Surrogates {
       if (opens && /[A-Za-z0-9]/.test(s.slice(from, at))) first = from;
       else for (const k of inLocal) dropped.add(k);
       const written = s.slice(first, at);
-      pieces.push({ start: first, end, rep: () => this.linkAddress(written, sign, dom, lang) });
+      pieces.push({ start: first, end, rep: () => this.linkAddress(written, sign, dom, lang), at, sign, dom });
       floor = end;
       return end;
     };
@@ -843,10 +893,12 @@ export class Surrogates {
       }
       if (first === start && s[start - 1] === '%' && ANY_ESCAPE.test(s.slice(start - 1, start + 2))) {
         // A local part that starts inside an escape of a letter or digit (`dana%61@`, `rui%7A@`) is read with that
-        // escape and the local-part characters before it, decoded, as the rest of the link reads words. Inside any
-        // other escape (`%2B`, `%40`) it starts after it, so the escape is never split and still decodes.
-        const wide = LOCAL_ESCAPE.test(s.slice(start - 1, start + 2)) ? Surrogates.localStart(s, start + 2, after) : start;
-        first = wide < start && free(wide, start) ? wide : start + 2;
+        // escape and the local-part characters before it, decoded, as the rest of the link reads words, clipped
+        // where another piece ends (`...@cedar.example_belen.orteg%61@`). Inside any other escape (`%2B`, `%40`) it
+        // starts after it, so the escape is never split and still decodes.
+        let wide = LOCAL_ESCAPE.test(s.slice(start - 1, start + 2)) ? Surrogates.localStart(s, start + 2, after) : start;
+        for (let k = next - 1; k >= 0 && (pieces[k] as Piece).end > wide; k--) wide = Math.max(wide, (pieces[k] as Piece).end);
+        first = wide < start ? wide : start + 2;
       }
       const written = s.slice(first, at);
       if (!/[A-Za-z0-9]/.test(written)) {
@@ -857,6 +909,21 @@ export class Surrogates {
         fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang) });
       } else if (free(first, at)) {
         fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.localFake(decodeLink(written).text, lang)) });
+        // Its host went into the local part of an address read above (`dana%61@team.example-belen@...`): the host is
+        // 0.6.0's, replaced as a host, and that address starts after it, so no word of the host is kept as a role word.
+        const p = pieces[next] as Piece | undefined;
+        if (p?.at !== undefined && at < p.start && p.start < end && end <= p.at) {
+          fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+          const { at: pAt, sign: pSign = '@', dom: pDom = '' } = p;
+          const rest = s.slice(end, pAt);
+          if (/[A-Za-z0-9]/.test(rest)) {
+            p.start = end;
+            p.rep = () => this.linkAddress(rest, pSign, pDom, lang);
+          } else {
+            p.start = pAt;
+            p.rep = () => pSign + this.domain(pDom, lang);
+          }
+        }
       }
       after = end;
     }
@@ -866,7 +933,14 @@ export class Surrogates {
       // Hits and fallback addresses come in order: skip the addresses that end before this hit.
       while (f < fallback.length && (fallback[f] as Piece).end <= start) f++;
       if (f < fallback.length && (fallback[f] as Piece).start < end) return;
-      pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), host, lang) });
+      // Letters or digits glued after the host (`quorvex.e%78amplebelen`) are scrambled with it, as 0.6.0 scrambled
+      // the token they made.
+      GLUED.lastIndex = end;
+      const glued = GLUED.exec(s)?.[0] ?? '';
+      const stop = end + glued.length;
+      if (glued && free(end, stop) && !(f < fallback.length && (fallback[f] as Piece).start < stop)) {
+        pieces.push({ start, end: stop, rep: () => this.heldHost(s.slice(start, end), host, lang) + this.digitsLike(glued, false) });
+      } else pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), host, lang) });
     });
     for (const p of fallback) pieces.push(p);
     pieces.sort((a, b) => a.start - b.start);
@@ -950,7 +1024,7 @@ export class Surrogates {
     let first = start;
     for (let i = start; i > floor;) {
       if (i >= 3 && ANY_ESCAPE.test(s.slice(i - 3, i))) {
-        if (parseInt(s.slice(i - 2, i), 16) >= 0x80) return i - 2;
+        if (parseInt(s.slice(i - 2, i), 16) >= 0x80) return utf8EndsAt(s, i) ? first : i - 2;
         if (!LOCAL_ESCAPE.test(s.slice(i - 3, i))) break;
         i -= 3;
         first = i;

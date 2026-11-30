@@ -44,6 +44,8 @@ interface Prepared {
   collisions: Collision[];
   /** Longest stretch a stream holds back, so no value is cut in two. */
   holdback: number;
+  /** The end of a text that may still grow into a written-out address: see `partialAddress`. */
+  partialAddress: RegExp;
 }
 
 /**
@@ -116,7 +118,8 @@ function prepare(mapping: Mapping): Prepared {
   // In another layout a fake takes up to two separators after each letter or digit.
   const longestFlex = 3 * [...flexReal.keys()].reduce((n, k) => Math.max(n, k.length), 0);
   const keep = new Set(mapping.keep ?? []);
-  return { mapping: { factor, dayShift, dateOrder, refYear }, mode, keptAmounts: keep.has('amount'), keptDates: keep.has('date'), log, findPairs, findLabels, findFlex, flexReal, fakeWords, amountExact, amountByValue, dateExact, dateAnyCase, collisions: collisions(mapping), holdback: Math.max(longest, longestFlex, 80) + 8 };
+  const holdback = Math.max(longest, longestFlex, 80) + 8;
+  return { mapping: { factor, dayShift, dateOrder, refYear }, mode, keptAmounts: keep.has('amount'), keptDates: keep.has('date'), log, findPairs, findLabels, findFlex, flexReal, fakeWords, amountExact, amountByValue, dateExact, dateAnyCase, collisions: collisions(mapping), holdback, partialAddress: partialAddress() };
 }
 
 /** A label of a substitute host blind draws: two or more words of letters joined by hyphens (`north-consulting`). */
@@ -266,18 +269,60 @@ function addressSpans(text: string): Span[] {
   return emailSpans(read.text).map((s) => ({ ...s, start: start[s.start] as number, end: end[s.end - 1] as number }));
 }
 
-/** A run of spaces or tabs, the only whitespace a written-out address (`x [at] mailbox.example`) holds. */
-const BLANK = /[ \t]/;
-const LOCAL_END = /[A-Za-z0-9._%+-]/;
+/** A blank of a written-out address (`x [at] mailbox [dot] example`): a space, a tab, or a hidden character blind drops. */
+const BLANK = String.raw`[ \t\u200b-\u200d\u2060\ufeff]`;
+const IS_BLANK = new RegExp(`^${BLANK}$`, 'u');
+const IS_LOCAL = /^[A-Za-z0-9._%+-]$/;
+/** Non-blank stretches a written-out address holds at most: local part, at sign, host word, dot, ending. */
+const ADDRESS_TOKENS = 6;
+
 /**
- * Whether `rest`, what follows a run of spaces after a local-part character,
- * may still turn that word into a written-out address: nothing yet, an at sign
- * or a bracket, `at` or `arroba` as a word, or the start of one of them that
- * the text has not finished (`ar` at the end).
+ * A pattern for the end of a text that may still grow into a written-out
+ * address, blind's grammar (`detect.ts`) cut short anywhere: a local part,
+ * then blanks before each of the at sign (`@`, `at`, `arroba`, `[at]`, `(at)`
+ * or the start of one), the host word, the dot (`.`, `dot`, `punto`, `[dot]`
+ * or the start of one) and the ending. Read sticky, from the start of a local
+ * part, on the text's look-alike fold, so a full-width `[at]` counts. `addressTail` only
+ * gives it text whose blank runs are at most one holdback long.
  */
-function addressAhead(rest: string, atEnd: boolean): boolean {
-  if (rest === '' || /^[[(@]/.test(rest) || /^(?:at|arroba)(?![\p{L}\p{N}])/iu.test(rest)) return true;
-  return atEnd && rest.length < 6 && ('arroba'.startsWith(rest.toLowerCase()) || 'at'.startsWith(rest.toLowerCase()));
+function partialAddress(): RegExp {
+  const b = `${BLANK}*`;
+  const join = String.raw`(?:at|arroba|@|[\[(]at[\])])`;
+  const joinStart = String.raw`(?:a|ar|arr|arro|arrob|[\[(]|[\[(]a|[\[(]at)`;
+  const dot = String.raw`(?:dot|punto|\.|\[(?:dot|\.)\])`;
+  const dotStart = String.raw`(?:d|do|p|pu|pun|punt|\[|\[d|\[do|\[dot|\[\.)`;
+  // After each run of blanks the next part may not have come yet.
+  return new RegExp(String.raw`[A-Za-z0-9._%+-]+(?:${b}(?:${join}(?:${b}(?:[A-Za-z0-9-]+(?:${b}(?:${dot}(?:${b}[A-Za-z]*)?|${dotStart})?)?)?)?|${joinStart})?)?$`, 'iuy');
+}
+
+/**
+ * Where a written-out address may be starting at the end of `text` that more
+ * text could complete (`meadow-consulting [at] mailbox`), or `text.length`
+ * when none can. Only the last few stretches are read, each blank run up to
+ * `bound` long: a longer run ends the search. So each call reads a bounded
+ * tail, however long a held run grows.
+ */
+function addressTail(text: string, bound: number, pattern: RegExp): number {
+  // Back over at most ADDRESS_TOKENS non-blank stretches, none beyond a blank run longer than `bound`.
+  let from = text.length;
+  for (let tokens = 0; tokens < ADDRESS_TOKENS && from > 0;) {
+    let blanks = 0;
+    while (from > 0 && IS_BLANK.test(text[from - 1] as string)) {
+      from--;
+      if (++blanks > bound) return text.length;
+    }
+    if (from === 0 || /\s/.test(text[from - 1] as string)) break;
+    while (from > 0 && !/\s/.test(text[from - 1] as string) && !IS_BLANK.test(text[from - 1] as string)) from--;
+    tokens++;
+  }
+  const region = foldLookalikes(text.slice(from));
+  // The earliest local part that the rest of the text could still make an address.
+  for (let i = 0; i < region.length; i++) {
+    if (!IS_LOCAL.test(region[i] as string) || (i > 0 && IS_LOCAL.test(region[i - 1] as string))) continue;
+    pattern.lastIndex = i;
+    if (pattern.test(region)) return from + i;
+  }
+  return text.length;
 }
 
 /** Every span unblind might rewrite in `text`, before overlaps are resolved. */
@@ -293,15 +338,16 @@ function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findL
     out.push({ ...at(start, end), what: 'flex', real: prep.flexReal.get(key) as string, kind: 'id', priority: 98 });
   }
   // A label inside an address, in any spelling blind reads (`meadow-consulting+audit@...`, `[at]`, a full-width at
-  // sign, a hidden character in the host), is part of it: the address stays and is listed below. Blind's own
-  // reading of the text is needed only where a label is found; elsewhere the addresses are read as written.
-  const addresses = found.length ? addressSpans(text) : emailSpans(text);
+  // sign, a hidden character in the host), is part of it and stays. That guard reads the text as blind does, and
+  // only where a label is found. What is listed in `invented` below is read one way everywhere: as written, as
+  // 0.6.0 read it, whatever else the answer holds.
+  const guards = found.length ? addressSpans(text) : [];
   const inAddress = new Uint32Array(text.length + 1);
-  if (addresses.length) {
-    for (const a of addresses) inAddress.fill(1, a.start + 1, a.end + 1);
+  if (guards.length) {
+    for (const a of guards) inAddress.fill(1, a.start + 1, a.end + 1);
     for (let i = 1; i <= text.length; i++) inAddress[i] = (inAddress[i] as number) + (inAddress[i - 1] as number);
   }
-  const labels = found.filter(([start, end]) => !addresses.length || inAddress[end] === inAddress[start]);
+  const labels = found.filter(([start, end]) => !guards.length || inAddress[end] === inAddress[start]);
   // Pairs come in order and do not overlap: a pair whose fake holds a label and is longer (`River Meadow-Consulting`)
   // is that pair, not the label.
   const pairs = out.filter((c) => c.what === 'pair');
@@ -331,7 +377,7 @@ function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findL
       out.push({ ...at(m.index, m.index + m[0].length), what: 'invented', kind: 'person', priority: 99 });
     }
   }
-  for (const s of addresses) {
+  for (const s of emailSpans(text)) {
     if (prep.log.knows(text.slice(s.start, s.end))) continue;
     // An address inside a fake URL belongs to that URL.
     if (pairSpans.some((p) => s.start < p.end && p.start < s.end)) continue;
@@ -524,27 +570,12 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       // Nor does a label found there, one the candidates dropped included, so a piece reads the labels the whole answer does.
       const labels = found.map(([outerStart, outerEnd]) => ({ outerStart, outerEnd }));
       // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross,
-      // and not in a run of spaces after a word that what comes after the run may still make an address
-      // (`meadow-consulting   [at] ...`). Such a run is held back while it lasts: its length bounds the hold, and the
-      // text limit bounds that. Each run is read once, so the search costs the length of the text.
-      let c = last;
-      let runFrom = -1;
-      let runTo = -1;
-      let runHeld = false;
+      // and before a written-out address the text may still complete (`meadow-consulting [at] mailbox`, each run of
+      // blanks in it at most one holdback long). Only that bounded tail is held and read again, so a run of blanks
+      // that only grows past the bound is let out like any other text.
+      let c = Math.min(last, addressTail(pending, prep.holdback, prep.partialAddress) - 1);
       for (; c > 0; c--) {
-        const ch = pending[c] as string;
-        if (!/\s/.test(ch)) continue;
-        if (BLANK.test(ch)) {
-          if (!(runFrom <= c && c < runTo)) {
-            runTo = c;
-            while (runTo < pending.length && BLANK.test(pending[runTo] as string)) runTo++;
-            runFrom = c;
-            while (runFrom > 0 && BLANK.test(pending[runFrom - 1] as string)) runFrom--;
-            const rest = pending.slice(runTo, runTo + 8);
-            runHeld = LOCAL_END.test(pending[runFrom - 1] ?? '') && addressAhead(rest, runTo + rest.length === pending.length);
-          }
-          if (runHeld) continue;
-        }
+        if (!/\s/.test(pending[c] as string)) continue;
         if (!spans.some((s) => s.outerStart < c && c < s.outerEnd) && !labels.some((s) => s.outerStart < c && c < s.outerEnd)) break;
       }
       if (c === 0) return '';
