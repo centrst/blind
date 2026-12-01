@@ -1045,6 +1045,8 @@ export class Surrogates {
         if (next || (!allowed060 && allowed) || scrambles) return as060(dom);
         // A private host 0.6.0 read and replaced that is the first labels of the longer reading, whose fake could
         // keep them (`ab.xy` of `ab.xy%2Eprivate.example`), makes the host one of its own too, none of its labels kept.
+        // A mapping that already holds a fake for the host keeps it (see `ownHost`): drawn from the host written plainly
+        // (`kim@ab.xy.private.example`), that fake keeps the labels the plain form keeps, as 0.6.0 keeps them there.
         const keeps060 = !allowed060 && this.keepsLead(decodeLink(s.slice(from, end060)).text, dom);
         return inHost < e || keeps060 ? { end: e, dom, wh, whole: true } : { end: e, dom, wh };
       }
@@ -1447,10 +1449,15 @@ export class Surrogates {
    * check finds it and withholds the text, however the link escaped them.
    */
   private writtenDots(written: string, host: string): string {
-    if (this.opts.heldHosts?.size && (this.heldFinder ??= hostFinder(this.opts.heldHosts))(host).length > 0) return host;
+    if (this.holdsHeld(host)) return host;
     const seps = written.match(/\.|%2[Ee]/g) ?? [];
     const labels = host.split('.');
     return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l).join('');
+  }
+
+  /** Whether the fake host `host` keeps a held host as it stands (a carried fake that kept `x.co`, now known). */
+  private holdsHeld(host: string): boolean {
+    return !!this.opts.heldHosts?.size && (this.heldFinder ??= hostFinder(this.opts.heldHosts))(host).length > 0;
   }
 
   /** `fakeLocal` with each separator written as the local part `written` writes the one in its place (`+` as `%2B`). */
@@ -1500,11 +1507,15 @@ export class Surrogates {
    * The fake of a held host written `written` in a link, `host` decoded: each
    * dot of the fake written as the separator in the same place from the right
    * (`.` stays `.`, `%2E` stays `%2E`), and its hyphens as `written` writes one.
+   * A fake that keeps a held host is written as it stands, plain dots and all,
+   * so the leak check finds that host and withholds the text.
    */
   private heldHost(written: string, host: string, lang: Lang): string {
+    const fake = this.domain(host, lang);
+    if (this.holdsHeld(fake)) return fake;
     const seps = written.match(/\.|%2[Ee]/g) ?? [];
     const hyphen = /%2[Dd]/.exec(written)?.[0] ?? '-';
-    const labels = this.domain(host, lang).split('.');
+    const labels = fake.split('.');
     // The dot before label `i` is the `labels.length - i`-th from the right.
     return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l.replaceAll('-', hyphen)).join('');
   }

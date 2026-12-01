@@ -2387,6 +2387,15 @@ describe('round 27', () => {
     expect(next.leaks.ok).toBe(false);
   });
 
+  it('C2/C21: a carried fake that keeps a host now in known is withheld in a link path with escaped dots too', () => {
+    const first = blind(['Write kim@x.' + 'co.ab.io now.'], { seed: 'review', replaceWith: 'fake' });
+    const next = later(['https://invoice.example/c/x%2E' + 'co%2Eab%2Eio/item'], first.mapping, [{ kind: 'domain', value: 'x.' + 'co' }]);
+    // Round 27 at first wrote `x%2Eco%2Eharbour-advisory%2Eexample` with leaks.ok true; 0.6.0 left the host as
+    // written with leaks.ok true.
+    expect(next.texts[0]).toBe('https://fernhill-consulting.example/c/x.' + 'co.harbour-advisory.example/item');
+    expect(next.leaks.ok).toBe(false);
+  });
+
   it('C2: a host found in the text that is too short for the leak check to look for stays as written in other links, as on 0.6.0', () => {
     const text = 'http://go/expenses and https://lists.example/unsub?u=go.team@quorvex.example&r=go';
     const r = blind([text], { seed: 'review', replaceWith: 'fake' });
