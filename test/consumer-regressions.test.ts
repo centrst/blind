@@ -2369,13 +2369,41 @@ describe('round 26', () => {
     // One host, one fake: the carried fake keeps `x.co`, so the leak check withholds the text (fails closed). Drawing
     // the host again would give it a second pair; 0.6.0 wrote
     // `See https://fernhill-consulting.example/c/prescott@oakridge-accounts.example%2Eab%2Eio again.`
-    expect(next.texts[0]).toBe('See https://fernhill-consulting.example/c/prescott@x.' + 'co%2Eharbour-advisory%2Eexample again.');
+    // Round 26 wrote the fake's dots as the link escaped them (`x.co%2Eharbour-advisory%2Eexample`); the rule changed in
+    // round 27 so that such a fake is written with plain dots, as an escaped dot inside `x.co` hid it from the check.
+    expect(next.texts[0]).toBe('See https://fernhill-consulting.example/c/prescott@x.' + 'co.harbour-advisory.example again.');
     expect(next.mapping.pairs.filter((p) => p.real === 'x.' + 'co.ab.io')).toHaveLength(1);
     expect(next.leaks.ok).toBe(false);
   });
 });
 
 describe('round 27', () => {
+  it.each(['x%2E' + 'co%2Eab%2Eio', 'x%2E' + 'co.ab.io', 'x.' + 'co%2Eab%2Eio'])('C2/C21: a carried fake that keeps a host now in known is withheld however the link escapes its dots: %s', (written) => {
+    const first = blind(['Write kim@x.' + 'co.ab.io now.'], { seed: 'review', replaceWith: 'fake' });
+    const next = later([`See https://invoice.example/c/kim@${written} again.`], first.mapping, [{ kind: 'domain', value: 'x.' + 'co' }]);
+    // Round 26 wrote `prescott@x%2Eco%2Eharbour-advisory%2Eexample` with leaks.ok true for the first two; 0.6.0 left
+    // the first as written with leaks.ok true and withheld the second.
+    expect(next.texts[0]).toBe('See https://fernhill-consulting.example/c/prescott@x.' + 'co.harbour-advisory.example again.');
+    expect(next.leaks.ok).toBe(false);
+  });
+
+  it('C2: a host found in the text that is too short for the leak check to look for stays as written in other links, as on 0.6.0', () => {
+    const text = 'http://go/expenses and https://lists.example/unsub?u=go.team@quorvex.example&r=go';
+    const r = blind([text], { seed: 'review', replaceWith: 'fake' });
+    // Round 26 held `go` and replaced it in the query (`u=harbour-advisory.example.team@...&r=harbour-advisory.example`).
+    expect(r.texts[0]).toBe('http://harbour-advisory.example/expenses and https://fernhill-consulting.example/unsub?u=go.team@oakridge-accounts.example&r=go');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
+  it('C2: the same short host given in known, which the leak check looks for, is replaced in other links too', () => {
+    const text = 'http://go/expenses and https://lists.example/unsub?u=go.team@quorvex.example&r=go';
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', known: [{ kind: 'domain', value: 'go' }] });
+    expect(r.texts[0]).toBe('http://harbour-advisory.example/expenses and https://fernhill-consulting.example/unsub?u=harbour-advisory.example.team@oakridge-accounts.example&r=harbour-advisory.example');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
   it.each([
     ['ab.xy', '%2Eprivate.example', 'https://harbour-advisory.example/profile?email=prescott@fernhill-consulting.example'],
     ['mail.mx', '%2Eprivate.example', 'https://harbour-advisory.example/profile?email=prescott@fernhill-consulting.example'],

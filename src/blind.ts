@@ -274,17 +274,20 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const lang = new TextLanguage(folded, spansByText);
   // The hosts the leak check will look for, so a link that writes one in its path or query gets it replaced there too.
   // With each its registrable domain, which the mapping holds from now on: `tealcloud.example` of `sns.tealcloud.example`.
+  // A host found in the text is held only from three characters on, as the leak check looks for an unknown value
+  // only from there (`go` of `http://go/expenses` stays as written elsewhere, as on 0.6.0); a known one as given.
   const heldHosts = new Set<string>();
-  const hold = (host: string | undefined): void => {
+  const hold = (host: string | undefined, found: boolean): void => {
     const h = host?.trim().toLowerCase().replace(/\.$/, '');
-    if (h && !isAllowedHost(h)) heldHosts.add(h).add(splitHost(h).reg);
+    if (!h || isAllowedHost(h)) return;
+    for (const x of [h, splitHost(h).reg]) if (!found || [...x].length >= 3) heldHosts.add(x);
   };
-  for (const k of known) if (k.kind === 'domain') hold(k.value);
+  for (const k of known) if (k.kind === 'domain') hold(k.value, false);
   active.forEach((spans, ti) => {
     for (const s of spans) {
       if (s.kind !== 'domain' && (keep.has('domain') || (s.kind !== 'email' && s.kind !== 'url'))) continue;
       const real = stripInvisible((folded[ti] as string).slice(s.start, s.end));
-      hold(s.kind === 'domain' ? real : s.kind === 'email' ? emailHost(real) : urlHost(real));
+      hold(s.kind === 'domain' ? real : s.kind === 'email' ? emailHost(real) : urlHost(real), true);
     }
   });
   // The addresses given in `known` (a carried pair is never an address: see `CARRIED`), which the leak check looks

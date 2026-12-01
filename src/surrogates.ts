@@ -1440,8 +1440,14 @@ export class Surrogates {
     return out + local.slice(at);
   }
 
-  /** `host` with each dot written as the separator in the same place from the right in `written` (`.` or `%2E`). */
+  /**
+   * `host` with each dot written as the separator in the same place from the
+   * right in `written` (`.` or `%2E`). A fake that keeps a held host (a carried
+   * one that kept `x.co`, now known) is written with plain dots, so the leak
+   * check finds it and withholds the text, however the link escaped them.
+   */
   private writtenDots(written: string, host: string): string {
+    if (this.opts.heldHosts?.size && (this.heldFinder ??= hostFinder(this.opts.heldHosts))(host).length > 0) return host;
     const seps = written.match(/\.|%2[Ee]/g) ?? [];
     const labels = host.split('.');
     return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l).join('');
