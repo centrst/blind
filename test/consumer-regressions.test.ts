@@ -1927,7 +1927,10 @@ const LINKS_R17: Array<{ title: string; text: string; seed: string; opts: { allo
   { title: "a known address followed by `_x@/next`, where no address is read", text: "https://invoice.example/i/t%65am%40post." + "example%2Eex%61m%70le_x@/next", seed: "review", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"team@post.example.example"}]}, known: "team@post.example.example", now: "https://harbour-advisory.example/i/fairclough%40prescott." + "fernhill-consulting%2Eexample_x@/next", was: "https://harbour-advisory.example/i/t%88am%40post." + "example%2Eex%61m%70le_x@/next" },
   { title: "a known address followed by `+9@localhost`, where no address is read", text: "https://invoice.example/i/t%65am%40post." + "example%2Eex%61m%70le+9@localhost", seed: "review", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"team@post.example.example"}]}, known: "team@post.example.example", now: "https://harbour-advisory.example/i/fairclough%40prescott." + "fernhill-consulting%2Eexample+9@localhost", was: "https://harbour-advisory.example/i/t%88am%40post." + "example%2Eex%61m%70le+9@localhost" },
   { title: "a known address followed by `@x`, where no address is read", text: "https://invoice.example/i/t%65am%40post." + "example%2Eex%61m%70le@x", seed: "review", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"team@post.example.example"}]}, known: "team@post.example.example", now: "https://harbour-advisory.example/i/fairclough%40prescott." + "fernhill-consulting%2Eexample@x", was: "https://harbour-advisory.example/i/t%88am%40post." + "example%2Eex%61m%70le@x" },
-  { title: "an escaped dot in a chained address's host stays escaped", text: "https://invoice.example/i/an%61@host.example-belen@cedar." + "example%2Eorg", seed: "review", opts: {}, known: null, now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example-fairclough@fraser." + "oakridge-accounts%2Eexample", was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example-prescott@oakridge-accounts." + "example%2Eorg" },
+  // Until round 27 `now` ended `fairclough@fraser.oakridge-accounts%2Eexample`: the label `fraser` stood for `cedar`, which
+  // keeps no real label either way; from round 27 a private host 0.6.0 read and replaced (`cedar.example`) that the longer
+  // reading would split across its labels gets one fake host, none of its labels kept.
+  { title: "an escaped dot in a chained address's host stays escaped", text: "https://invoice.example/i/an%61@host.example-belen@cedar." + "example%2Eorg", seed: "review", opts: {}, known: null, now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example-fairclough@" + "oakridge-accounts%2Eexample", was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example-prescott@oakridge-accounts." + "example%2Eorg" },
   { title: "a chained address whose host goes on past an escaped dot", text: "https://invoice.example/i/an%61@host.example-billing@post." + "example%2Ecom.harlow.example", seed: "review", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"billing@post.example.com.harlow.example"}]}, known: "billing@post.example.com.harlow.example", now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example-chilton@fairclough." + "fraser%2Ewallace.oakridge-accounts.example", was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example-billing@post." + "example%2Ecom.harlow.example" },
 ];
 
@@ -2378,6 +2381,21 @@ describe('round 26', () => {
 });
 
 describe('round 27', () => {
+  it.each([
+    ['ab.' + 'xy%2Ecd%2Eprivate.example', 'https://harbour-advisory.example/u?to=prescott@fernhill-consulting.example'],
+    ['ab.' + 'xy%2Eexample', 'https://harbour-advisory.example/u?to=prescott@fernhill-consulting%2Eexample'],
+    ['mail.ab.' + 'xy%2Eexample', 'https://harbour-advisory.example/u?to=prescott@fernhill-consulting%2Eexample'],
+    ['ab.co.' + 'uk%2Eexample', 'https://harbour-advisory.example/u?to=prescott@fernhill-consulting%2Eexample'],
+  ])('C2: no label of a private host 0.6.0 read and replaced is kept where the longer host read across an escaped dot has labels before its registrable part: %s', (host, out) => {
+    const text = `https://t.example/u?to=kim@${host}`;
+    const r = blind([text], { seed: 'review', replaceWith: 'fake' });
+    // Round 27 at first kept `ab.xy` of the first (with labels between) and `ab` of the others, with leaks.ok true;
+    // 0.6.0 replaced the host it read whole.
+    expect(r.texts[0]).toBe(out);
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
   it.each(['x%2E' + 'co%2Eab%2Eio', 'x%2E' + 'co.ab.io', 'x.' + 'co%2Eab%2Eio'])('C2/C21: a carried fake that keeps a host now in known is withheld however the link escapes its dots: %s', (written) => {
     const first = blind(['Write kim@x.' + 'co.ab.io now.'], { seed: 'review', replaceWith: 'fake' });
     const next = later([`See https://invoice.example/c/kim@${written} again.`], first.mapping, [{ kind: 'domain', value: 'x.' + 'co' }]);

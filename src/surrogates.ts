@@ -747,19 +747,6 @@ export class Surrogates {
   }
 
   /**
-   * Whether `lead`, a host 0.6.0 read, is the first labels of `host` before
-   * its registrable part (`ab.xy` of `ab.xy.private.example`), where `domain`
-   * would keep the short and common ones, with no held host before that part
-   * (which has `domain` replace each label).
-   */
-  private keepsLead(lead: string, host: string): boolean {
-    const l = lead.toLowerCase();
-    const { prefix } = splitHost(host.toLowerCase().replace(/\.$/, ''));
-    if (prefix !== l && !prefix.startsWith(`${l}.`)) return false;
-    return !(this.opts.heldHosts?.size && (this.heldFinder ??= hostFinder(this.opts.heldHosts))(prefix).length > 0);
-  }
-
-  /**
    * A fake for the whole of `host`, one it alone has, none of its labels kept:
    * for an address host that holds a held host (`x.co.ab.io`), where `domain`
    * would keep the short labels before its registrable part. A host the
@@ -1043,11 +1030,12 @@ export class Surrogates {
         const allowed = this.opts.isAllowedHost(dom.toLowerCase());
         const scrambles = allowed && this.wouldChange(s.slice(end060, e));
         if (next || (!allowed060 && allowed) || scrambles) return as060(dom);
-        // A private host 0.6.0 read and replaced that is the first labels of the longer reading, whose fake could
-        // keep them (`ab.xy` of `ab.xy%2Eprivate.example`), makes the host one of its own too, none of its labels kept.
+        // A private host 0.6.0 read and replaced, some of whose labels the longer reading's fake could keep (`ab.xy` of
+        // `ab.xy%2Eprivate.example`, `ab` of `ab.xy%2Eexample`), makes the host one of its own too, none of its labels kept,
+        // unless a held host comes before its registrable part, which has `domain` replace each label.
         // A mapping that already holds a fake for the host keeps it (see `ownHost`): drawn from the host written plainly
         // (`kim@ab.xy.private.example`), that fake keeps the labels the plain form keeps, as 0.6.0 keeps them there.
-        const keeps060 = !allowed060 && this.keepsLead(decodeLink(s.slice(from, end060)).text, dom);
+        const keeps060 = !allowed060 && !this.holdsHeld(splitHost(dom.toLowerCase()).prefix);
         return inHost < e || keeps060 ? { end: e, dom, wh, whole: true } : { end: e, dom, wh };
       }
       return as060();
