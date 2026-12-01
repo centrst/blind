@@ -165,9 +165,11 @@ export interface SurrogateOptions {
   /** Lowercase words seen in the input or known values. Fakes avoid them. */
   avoid: Set<string>;
   /**
-   * Lowercase words of the real people and companies of this call and of the
-   * `known` values, the carried mapping's among them. No word of a host label
-   * drawn is one. (Names and local-part words already avoid them: see `avoid`.)
+   * Lowercase words the leak check would find inside a fake host: every word
+   * of a person, and a one-word value of any kind, of this call or `known`,
+   * the carried mapping's among them. No word of a host label drawn is one.
+   * (Names and local-part words already avoid every input and `known` word:
+   * see `avoid`.)
    */
   realWords?: Set<string>;
   isAllowedHost(host: string): boolean;
@@ -946,11 +948,12 @@ export class Surrogates {
         continue;
       }
       if (first === start && s[start - 1] === '%' && ANY_ESCAPE.test(s.slice(start - 1, start + 2))) {
-        // A local part that starts inside an escape of a letter or digit (`dana%61@`, `rui%7A@`) is read with that
-        // escape and the local-part characters before it, decoded, as the rest of the link reads words, clipped
-        // where another piece ends (`...@cedar.example_belen.orteg%61@`). Inside any other escape (`%2B`, `%40`) it
-        // starts after it, so the escape is never split and still decodes.
-        let wide = LOCAL_ESCAPE.test(s.slice(start - 1, start + 2)) ? Surrogates.localStart(s, start + 2, after) : start;
+        // A local part that starts inside an escape of a letter or digit (`dana%61@`, `rui%7A@`), or inside the UTF-8
+        // escapes of a letter (`jos%C3%A9@`), is read with them and the local-part characters before them, decoded, as
+        // the rest of the link reads words, clipped where another piece ends (`...@cedar.example_belen.orteg%61@`).
+        // Inside any other escape (`%2B`, `%40`, `%E2%82%AC`) it starts after it, so the escape is never split and
+        // still decodes.
+        let wide = Surrogates.localStart(s, start + 2, after);
         for (let k = next - 1; k >= 0 && (pieces[k] as Piece).end > wide; k--) wide = Math.max(wide, (pieces[k] as Piece).end);
         first = wide < start ? wide : start + 2;
       }

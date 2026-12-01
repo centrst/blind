@@ -291,16 +291,19 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   // for even where blind would keep a role mailbox at a public provider as it stands: one written inside a link gets
   // a fake there.
   const heldEmails = new Set(known.filter((k) => k.kind === 'email').map((k) => canonicalEmail(k.value.trim()).toLowerCase()));
-  // The words of every real person and company this call finds and of every `known` value, the carried mapping's
-  // among them: no fake host label is made of one (`norvale-group.example` while `Mara Norvale` is real), or the leak
-  // check would find that value inside the fake and withhold every text that writes it.
+  // The words a fake host label must not hold, or the leak check would find a real value inside the fake and withhold
+  // every text that writes it (`norvale-group.example` while `Mara Norvale` is real): every word of a person, and a
+  // value of any other kind that is one word (`Norvale`), found in this call or in `known`, the carried mapping's
+  // values among them. Read as the leak check reads them: look-alikes folded, hidden characters taken out, accents
+  // dropped. A word of a longer company name or of an address or host is no hit on its own, so it stays allowed.
   const realWords = new Set<string>();
-  const addWords = (value: string): void => {
-    for (const m of value.matchAll(/\p{L}+/gu)) realWords.add(asciiLower(m[0]));
+  const addWords = (value: string, kind: string): void => {
+    const words = detectionText(foldLookalikes(value)).text.match(/\p{L}+/gu) ?? [];
+    if (kind === 'person' || words.length === 1) for (const w of words) realWords.add(asciiLower(w));
   };
-  for (const k of known) addWords(k.value);
+  for (const k of known) addWords(k.value, k.kind);
   spansByText.forEach((spans, ti) => {
-    for (const s of spans) if (s.kind === 'person' || s.kind === 'org') addWords((folded[ti] as string).slice(s.start, s.end));
+    for (const s of spans) addWords((folded[ti] as string).slice(s.start, s.end), s.kind);
   });
   const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call, heldHosts, heldEmails, realWords });
   // Placeholders already written in this call's texts or an earlier turn's keep their numbers to themselves.

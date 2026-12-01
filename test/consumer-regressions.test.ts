@@ -1458,3 +1458,124 @@ describe('round 10', () => {
     expect(unblind('Use mEadow-consulting\u200b today.', meadow).text).toBe('Use mEadow-consulting\u200b today.');
   });
 });
+
+describe('round 11', () => {
+  const meadow: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+  const F = 'Read this invented entry '.repeat(30);
+  /** Letters and digits as base64 writes them, `n` of them. */
+  const base64 = (n: number): string => {
+    const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    let out = '';
+    for (let i = 0; i < n; i++) out += abc[(i * 7 + 3) % 64];
+    return out;
+  };
+
+  it('C2: a name whose last letter is written as UTF-8 escapes ends a local part 0.6.0 read, and gets its fake, never worse than 0.6.0', () => {
+    const texts = ['https://app.payhost.example/r?q=jos%C3%A9@harlow.example', 'José wrote.'];
+    const r = blind(texts, { seed: 'r8', replaceWith: 'fake', known: [{ kind: 'person', value: 'José' }] });
+    // 0.6.0 wrote `https://app.north-consulting.example/r?q=jos%C3%A4@kestrel-partners.example`.
+    expect(r.texts).toEqual(['https://app.north-consulting.example/r?q=humberto@kestrel-partners.example', 'Humberto wrote.']);
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, texts);
+  });
+
+  it.each([
+    ['after a word', 'pre'],
+    ['after a dot', 'web.'],
+    ['after a full-width dot', 'web\uff0e'],
+    ['after a hyphen', 'x-'],
+    ['after an at sign', 'ana@'],
+    ['inside a link path', 'https://files.alder.example/x/'],
+  ])('C22/C60: a stream never ends a piece at U+FEFF, which detection takes out, so a label glued by it stays as in one-shot at every cut: %s', (_name, before) => {
+    const answer = `${F}${before}\ufeffmeadow-consulting is the one. ${F}`;
+    const whole = unblind(answer, meadow);
+    expect(whole.text).toBe(answer);
+    for (let i = F.length - 40; i < F.length + 120; i++) {
+      const u = createUnblinder(meadow);
+      const out = u.push(answer.slice(0, i)) + u.push(answer.slice(i));
+      const end = u.end();
+      expect(out + end.text).toBe(whole.text);
+      expect(end.invented).toEqual(whole.invented);
+    }
+  });
+
+  it.each([
+    ['a word glued after a stretch read as no address', (n: number) => `Meadow-consulting At mailbox.example.${'m'.repeat(n)} end. ${F}`],
+    ['a long word glued after a date', (n: number) => `${F}4 March 2026:${base64(n)} end. ${F}`],
+    ['the same after a written-out address', (n: number) => `${F}ana [at] westerly-works [dot] example/4 March 2026:${base64(n)} end. ${F}`],
+  ])('C22: a long word that keeps every held space from ending a piece, pushed a character at a time, streams as one-shot: %s', (_name, shape) => {
+    const answer = shape(3000);
+    const u = createUnblinder(meadow);
+    let out = '';
+    for (const ch of answer) out += u.push(ch);
+    const end = u.end();
+    const whole = unblind(answer, meadow);
+    expect(out + end.text).toBe(whole.text);
+    expect(end.invented).toEqual(whole.invented);
+  });
+
+  timed('a long word that keeps every held space from ending a piece, pushed a character at a time, takes time linear in its length', () => {
+    const shapes = [
+      (n: number) => `Meadow-consulting At mailbox.example.${'m'.repeat(n)} end.`,
+      (n: number) => `${F}4 March 2026:${base64(n)} end. `,
+      (n: number) => `${F}ana [at] westerly-works [dot] example/4 March 2026:${base64(n)} end. `,
+    ];
+    for (const shape of shapes) {
+      const run = (n: number): number => cpuTime(() => {
+        const u = createUnblinder(meadow);
+        for (const ch of shape(n)) u.push(ch);
+        u.end();
+      });
+      const small = run(8000);
+      const large = run(16000);
+      expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    }
+  });
+
+  it('C1/C60: words of many-word companies stay free for host labels, so the label still comes back, over 100 seeds', () => {
+    const nouns = ['Consulting', 'Partners', 'Studio', 'Labs', 'Works', 'Design', 'Advisory', 'Supply', 'Clinic', 'Group', 'Services', 'Accounts'];
+    const senders = nouns.map((n, i) => `From: "Quenby${'abcdefghijkl'[i]} ${n} Ltd" <billing@quenby${'abcdefghijkl'[i]}.example>`);
+    for (let i = 0; i < 100; i++) {
+      const first = blind(senders, { seed: `q-${i}`, replaceWith: 'fake', known: [] });
+      const r = blind(['Write to ops@harlow.example'], { mapping: first.mapping, known: [] });
+      const host = /@(\S+)$/.exec(r.texts[0] as string)?.[1] as string;
+      // Round 10 drew a numbered host (`tesupo-28.example`) for every seed, so the label never came back.
+      expect(host).not.toMatch(/-\d+\.example$/);
+      expect(unblind(`Use your ${host.split('.')[0]} address.`, r.mapping).text).toBe('Use your harlow address.');
+      expect(r.leaks.ok).toBe(true);
+      roundTrips(r, ['Write to ops@harlow.example']);
+    }
+  });
+
+  it('C1/C2: when every name for host labels is barred, the fake host is still a valid one that round trips and holds none of them', () => {
+    const names = ['north', 'south', 'brindle', 'kestrel', 'norvale', 'fernhill', 'harbour', 'westerly', 'larkmoor', 'ashby', 'meadow', 'oakridge'];
+    const known: KnownValue[] = [];
+    const title = (w: string): string => w[0]?.toUpperCase() + w.slice(1);
+    for (let i = 0; i < names.length; i += 2) known.push({ kind: 'person', value: `${title(names[i] as string)} ${title(names[i + 1] as string)}` });
+    const text = 'Write to ops@harlow.example today.';
+    const r = blind([text], { seed: 'pool', replaceWith: 'fake', known });
+    const host = /@(\S+) today/.exec(r.texts[0] as string)?.[1] as string;
+    expect(host).toMatch(/^[a-z]+-\d+\.example$/);
+    for (const n of names) expect(host).not.toContain(n);
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
+  it('C2: a one-word value of any kind, here a company in `known`, is barred from host labels, over 200 seeds', () => {
+    const text = 'Write to ops@cedar.example and team@birch.example about https://files.alder.example/x today.';
+    for (let i = 0; i < 200; i++) {
+      const r = blind([text], { seed: `d7-${i}`, replaceWith: 'fake', known: [{ kind: 'org', value: 'Norvale' }] });
+      expect(r.texts[0]?.toLowerCase()).not.toContain('norvale');
+      expect(r.leaks.ok).toBe(true);
+    }
+  });
+
+  it('C2: a known person written with a hidden character inside a word bars that word from host labels too', () => {
+    const text = 'Write to ops@cedar.example and team@birch.example about https://files.alder.example/x today.';
+    const r = blind([text], { seed: 'd7-1', replaceWith: 'fake', known: [{ kind: 'person', value: 'Mara Nor\u200bvale' }] });
+    // Round 10 drew `norvale-supply.example` here and the leak check withheld the text.
+    expect(r.texts[0]?.toLowerCase()).not.toContain('norvale');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+});

@@ -1,7 +1,7 @@
 import { detectAmounts, formatNumber, parseNumber, type AmountOcc } from './amounts.js';
 import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
 import { emailHost, emailSpans, linkRanges, resolveSpans, urlHost, writtenStretches } from './detect.js';
-import { detectionText, foldLookalikes } from './fold.js';
+import { detectionText, foldLookalikes, INVISIBLE } from './fold.js';
 import { AT_SRC, ORDINARY_LABELS } from './names.js';
 import { PLACEHOLDER_RE } from './replace.js';
 import { esc, fakeFinder, FLEX_MIN, flexFinder, flexKey, flexRestore, literalFinder } from './match.js';
@@ -502,8 +502,10 @@ export interface Unblinder {
  * whole answer, and `end()` reports the same `invented` list, with one limit:
  * a written-out address with a space in it more than one holdback before its
  * end can be cut at that space before the rest has come, and then read apart.
- * A piece ends at a space, never inside a value, a label, an address that
- * keeps a label or a stretch the written-out address pattern reads.
+ * A piece ends at a space blind's detection keeps (never U+FEFF), never
+ * inside a value, a label, an address that keeps a label or a stretch the
+ * written-out address pattern reads. The held text is read again only when a
+ * space has come within reach that the last look did not have.
  *
  * A push looks for values once the stream holds a few holdbacks of text, in
  * the held-back tail and what came after it, and the piece it lets out is
@@ -515,6 +517,9 @@ export interface Unblinder {
  * grows with the answer, not with the holdback. `maxTextLength` counts every
  * chunk pushed, and the push that passes it throws `input-too-large`.
  */
+/** A space blind's detection keeps: any but U+FEFF, which it takes out (see `INVISIBLE`). */
+const SEPARATOR = new RegExp(String.raw`(?!${INVISIBLE.source})\s`, 'gu');
+
 export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblinder {
   const limit = limitOf(opts);
   const prep = guard('unblind', 'reading the mapping', () => prepare(mapping));
@@ -523,30 +528,29 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
   let total = 0;
   let done = false;
   const ignored: string[] = [];
-  // The first space in the held text after its first character, the earliest place a piece may end (-1: none yet).
-  let firstSpace = -1;
-  const spaceIn = (text: string, from: number): number => {
-    for (let i = from; i < text.length; i++) if (/\s/.test(text[i] as string)) return i;
-    return -1;
-  };
+  // Where a piece may end: a space blind's detection keeps (not U+FEFF, which it takes out, so the words around it are
+  // one word to it). The places in the held text after its first character, in order; how many of them a piece may
+  // end at now (at most one holdback before the end); and how many it could when a look last found none free.
+  let spaces: number[] = [];
+  let reach = 0;
+  let tried = 0;
   return {
     push: (chunk) => guard('unblind', 'rewriting a chunk', () => {
       if (done) throw new BlindError('stream-closed', 'unblind: push after end');
       checkText(chunk);
       checkSize(total + chunk.length, limit);
       total += chunk.length;
-      if (firstSpace < 0) {
-        const i = spaceIn(chunk, pending.length ? 0 : 1);
-        if (i >= 0) firstSpace = pending.length + i;
-      }
+      for (const m of chunk.matchAll(SEPARATOR)) if (pending.length || m.index) spaces.push(pending.length + m.index);
       pending += chunk;
       all.push(chunk);
       // A cut reads the held-back tail again, so it waits until the stream holds a few tails' worth.
       if (pending.length < CUT_AFTER * prep.holdback) return '';
       const last = pending.length - prep.holdback;
-      // A piece ends at a space. While the text has none to end at (one long word), wait without reading it again, so
-      // a word that only grows costs time linear in its length.
-      if (firstSpace < 0 || firstSpace > last) return '';
+      // A piece ends at a space. Until a space has come within reach that the last look did not have (one long word, or
+      // a word glued after a value that holds every space before it), wait without reading the held text again, so a
+      // word that only grows costs time linear in its length.
+      while (reach < spaces.length && (spaces[reach] as number) <= last) reach++;
+      if (reach === tried) return '';
       const found = prep.findLabels(pending);
       const guards = found.length ? addressSpans(pending) : [];
       const spans = candidates(pending, prep, found, guards);
@@ -557,15 +561,21 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       const stretches = [...writtenStretches(pending), ...(found.length ? addressSpans(pending, writtenStretches) : [])];
       const kept = [...found.map(([outerStart, outerEnd]) => ({ outerStart, outerEnd })), ...stretches.map((g) => ({ outerStart: g.start, outerEnd: g.end }))];
       // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross.
-      let c = last;
-      for (; c > 0; c--) {
-        if (!/\s/.test(pending[c] as string)) continue;
+      let k = reach - 1;
+      for (; k >= 0; k--) {
+        const c = spaces[k] as number;
         if (!spans.some((s) => s.outerStart < c && c < s.outerEnd) && !kept.some((s) => s.outerStart < c && c < s.outerEnd)) break;
       }
-      if (c === 0) return '';
+      if (k < 0) {
+        tried = reach;
+        return '';
+      }
+      const c = spaces[k] as number;
       const piece = rewrite(pending, prep, ignored, spans.filter((s) => s.outerEnd <= c), c);
       pending = pending.slice(c);
-      firstSpace = spaceIn(pending, 1);
+      spaces = spaces.slice(k + 1).map((i) => i - c);
+      reach = 0;
+      tried = 0;
       return piece;
     }),
     end: () => guard('unblind', 'rewriting the last chunk', () => {
