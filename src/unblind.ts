@@ -236,7 +236,10 @@ function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
       return readBefore.test(r.text) && readAfter.test(r.text);
     };
     const out: LabelHit[] = [];
-    for (const m of text.matchAll(re)) {
+    // `exec` on the one pattern, not `matchAll`, which copies the pattern on every call: a stream calls this on every
+    // piece, and a mapping with many labels makes the copy cost more than the reading.
+    re.lastIndex = 0;
+    for (let m = re.exec(text); m; m = re.exec(text)) {
       const start = m.index;
       const end = start + m[0].length;
       if (inLink(start, end) || !alone(start, end)) continue;
@@ -292,7 +295,7 @@ function addressSpans(text: string, spans: (text: string) => Span[] = emailSpans
 }
 
 /** Every span unblind might rewrite in `text`, before overlaps are resolved. */
-function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findLabels(text), guards: Span[] = found.length ? addressSpans(text) : []): Candidate[] {
+function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findLabels(text), guards: Span[] = found.length ? addressSpans(text) : [], stretches?: Span[]): Candidate[] {
   const out: Candidate[] = [];
   const at = (start: number, end: number, outerStart = start, outerEnd = end): Pick<Candidate, 'start' | 'end' | 'outerStart' | 'outerEnd'> => ({ start, end, outerStart, outerEnd });
   for (const [start, end] of prep.findPairs(text)) {
@@ -342,7 +345,7 @@ function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findL
       out.push({ ...at(m.index, m.index + m[0].length), what: 'invented', kind: 'person', priority: 99 });
     }
   }
-  for (const s of emailSpans(text)) {
+  for (const s of emailSpans(text, stretches)) {
     if (prep.log.knows(text.slice(s.start, s.end))) continue;
     // An address inside a fake URL belongs to that URL.
     if (pairSpans.some((p) => s.start < p.end && p.start < s.end)) continue;
@@ -540,7 +543,8 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       checkText(chunk);
       checkSize(total + chunk.length, limit);
       total += chunk.length;
-      for (const m of chunk.matchAll(SEPARATOR)) if (pending.length || m.index) spaces.push(pending.length + m.index);
+      SEPARATOR.lastIndex = 0;
+      for (let m = SEPARATOR.exec(chunk); m; m = SEPARATOR.exec(chunk)) if (pending.length || m.index) spaces.push(pending.length + m.index);
       pending += chunk;
       all.push(chunk);
       // A cut reads the held-back tail again, so it waits until the stream holds a few tails' worth.
@@ -553,12 +557,14 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       if (reach === tried) return '';
       const found = prep.findLabels(pending);
       const guards = found.length ? addressSpans(pending) : [];
-      const spans = candidates(pending, prep, found, guards);
+      // What the written-out address pattern reads as written comes from the same reading as the addresses.
+      const stretches: Span[] = [];
+      const spans = candidates(pending, prep, found, guards, stretches);
       // Nor does a label found there, one the candidates dropped included, so a piece reads the labels the whole answer
       // does, nor anything the written-out address pattern reads, an address or not, as written or where blind reads
       // text, so a piece reads the addresses the whole answer does (see `writtenStretches`) and an address that keeps a
       // label (`ana [at] meadow-consulting [dot] example`) is read with it. An address with no space in it is never cut.
-      const stretches = [...writtenStretches(pending), ...(found.length ? addressSpans(pending, writtenStretches) : [])];
+      if (found.length) for (const s of addressSpans(pending, writtenStretches)) stretches.push(s);
       const kept = [...found.map(([outerStart, outerEnd]) => ({ outerStart, outerEnd })), ...stretches.map((g) => ({ outerStart: g.start, outerEnd: g.end }))];
       // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross.
       let k = reach - 1;

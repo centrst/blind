@@ -132,16 +132,22 @@ function personEnd(display: string, end: number): number {
 }
 
 /** Reads address spans without looking for the display names beside them. */
-export function emailSpans(text: string): Span[] {
+export function emailSpans(text: string, stretches?: Span[]): Span[] {
   const out: Span[] = [];
   for (const m of text.matchAll(EMAIL_RE)) {
     out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
   }
   for (const m of text.matchAll(WRITTEN_EMAIL)) {
-    if (writtenMailbox(m)) out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
+    const span: Span = { start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email };
+    // Every stretch the written-out pattern reads, an address or not, when asked for (see `writtenStretches`).
+    stretches?.push(span);
+    if (writtenMailbox(m)) out.push(span);
   }
   return out;
 }
+
+/** The written-out address pattern without match indices, for `writtenStretches`. */
+const WRITTEN_STRETCH = new RegExp(WRITTEN_EMAIL.source, 'giu');
 
 /**
  * Every stretch the written-out address pattern reads in `text`, an address
@@ -150,7 +156,11 @@ export function emailSpans(text: string): Span[] {
  * inside one, so each piece is read as the whole text is.
  */
 export function writtenStretches(text: string): Span[] {
-  return [...text.matchAll(WRITTEN_EMAIL)].map((m) => ({ start: m.index, end: m.index + m[0].length, kind: 'email', priority: PRIORITY.email }));
+  // `exec` on one copy without match indices: a stream calls this on every piece.
+  const out: Span[] = [];
+  WRITTEN_STRETCH.lastIndex = 0;
+  for (let m = WRITTEN_STRETCH.exec(text); m; m = WRITTEN_STRETCH.exec(text)) out.push({ start: m.index, end: m.index + m[0].length, kind: 'email', priority: PRIORITY.email });
+  return out;
 }
 
 export const emailDetector: Detector = {
