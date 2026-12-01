@@ -10,6 +10,7 @@ import { TextLanguage } from './language.js';
 import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
 import { BlindError, isBlindErrorKind, type BlindErrorKind } from './errors.js';
+import { matches } from './matches.js';
 
 export const PRIORITY = {
   url: 100,
@@ -134,10 +135,10 @@ function personEnd(display: string, end: number): number {
 /** Reads address spans without looking for the display names beside them. */
 export function emailSpans(text: string, stretches?: Span[]): Span[] {
   const out: Span[] = [];
-  for (const m of text.matchAll(EMAIL_RE)) {
+  for (const m of matches(EMAIL_RE, text)) {
     out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
   }
-  for (const m of text.matchAll(WRITTEN_EMAIL)) {
+  for (const m of matches(WRITTEN_EMAIL, text)) {
     const span: Span = { start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email };
     // Every stretch the written-out pattern reads, an address or not, when asked for (see `writtenStretches`).
     if (writtenMailbox(m)) {

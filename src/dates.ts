@@ -1,4 +1,5 @@
 import type { DateOrder } from './types.js';
+import { matches } from './matches.js';
 
 export const EN_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october',
@@ -92,7 +93,7 @@ function enMonth(tok: string): { m: number; abbrev: 0 | 3 | 4 } | null {
 export function detectDates(text: string, order: DateOrder): DateMatch[] {
   const out: DateMatch[] = [];
 
-  for (const mt of text.matchAll(ISO_RE)) {
+  for (const mt of matches(ISO_RE, text)) {
     const y = Number(mt[1]);
     const m = Number(mt[2]);
     const d = Number(mt[3]);
@@ -101,7 +102,7 @@ export function detectDates(text: string, order: DateOrder): DateMatch[] {
     out.push({ start: s, end: e, occ: { y, m, d, fmt: { ...baseFmt, style: 'iso' } } });
   }
 
-  for (const mt of text.matchAll(NUM_RE)) {
+  for (const mt of matches(NUM_RE, text)) {
     const sep = mt[2] as string;
     const ys = mt[4] as string;
     if (sep === '.' && ys.length !== 4) continue;
@@ -125,7 +126,7 @@ export function detectDates(text: string, order: DateOrder): DateMatch[] {
     });
   }
 
-  for (const mt of text.matchAll(EN_MDY_RE)) {
+  for (const mt of matches(EN_MDY_RE, text)) {
     const mo = enMonth(mt[1] as string);
     if (!mo) continue;
     const d = Number(mt[3]);
@@ -145,7 +146,7 @@ export function detectDates(text: string, order: DateOrder): DateMatch[] {
     });
   }
 
-  for (const mt of text.matchAll(EN_DMY_RE)) {
+  for (const mt of matches(EN_DMY_RE, text)) {
     const mo = enMonth(mt[4] as string);
     if (!mo) continue;
     const d = Number(mt[1]);
@@ -165,7 +166,7 @@ export function detectDates(text: string, order: DateOrder): DateMatch[] {
     });
   }
 
-  for (const mt of text.matchAll(ES_RE)) {
+  for (const mt of matches(ES_RE, text)) {
     const m = ES_MONTHS.indexOf((mt[3] as string).toLowerCase()) + 1;
     const d = Number(mt[1]);
     const y = mt[5] ? Number(mt[5]) : null;

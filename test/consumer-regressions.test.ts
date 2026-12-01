@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { blind, createUnblinder, unblind, type KnownValue, type Mapping } from '../src/index.js';
 import { idLeft, KNOWN_ROLE, linksFingerprint, LINK_OPTIONS, makeLinks, wordLeft } from './support/link-gen.js';
+import { matches } from '../src/matches.js';
 
 /** A later turn of the conversation `first` started, on a copy of its mapping. */
 const later = (texts: string[], mapping: Mapping, known: KnownValue[] = []) =>
@@ -2046,5 +2047,80 @@ describe('round 21', () => {
     // A carried host label, and a pair and an address on every line: each address was compared with every pair.
     const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'westerly-works.example' }, { kind: 'person', real: 'Marlow', fake: 'Quillon' }] };
     expectLinear('a pair and an address on every line', (n) => unblind(`westerly-works\n${'Quillon a@p.example\n'.repeat(n)}`, mapping, { maxTextLength: Infinity }), 16000);
+  });
+});
+
+describe('round 22', () => {
+  const all = (re: RegExp, text: string) => [...text.matchAll(re)].map((m) => [m.index, m[0], m.indices?.[0]]);
+  it.each([
+    ['a pattern that matches empty', /a*/g, 'baaac'],
+    ['empty matches in unicode mode, a code point at a time', /(?:)/gu, '\u{1F600}x\u{1F600}'],
+    ['empty matches in unicode sets mode', new RegExp('(?:)', 'gv'), '\u{1F600}x'],
+    ['empty matches without unicode mode, a code unit at a time', /(?:)/g, '\u{1F600}x'],
+    ['places of groups', /(?<n>\d+)/dg, 'a1b22c333'],
+    ['no match', /z/g, 'abc'],
+  ])('C49: the stream reads the matches `matchAll` reads with the pattern itself: %s', (_name, re, text) => {
+    expect([...matches(re, text)].map((m) => [m.index, m[0], m.indices?.[0]])).toEqual(all(re, text));
+    expect(re.lastIndex).toBe(0);
+  });
+
+  it('C49: code between matches may use the pattern, and a loop left early leaves it at the start', () => {
+    const re = /\d+/g;
+    const seen: number[] = [];
+    for (const m of matches(re, 'a1 b22 c333')) {
+      seen.push(m.index);
+      re.test('99 98');
+    }
+    expect(seen).toEqual([1, 4, 8]);
+    for (const m of matches(re, 'a1 b22')) if (m) break;
+    expect(re.lastIndex).toBe(0);
+    expect(re.exec('7')?.index).toBe(0);
+  });
+
+  const { mapping } = blind(['From: Ana Ruiz <ana@gestoria.example>. Total: 247,80 EUR.'], { seed: 'stream' });
+  it.each([
+    ['a space', ' '], ['a tab', '\t'], ['a line feed', '\n'], ['a carriage return', '\r'], ['a line tabulation', '\v'],
+    ['a form feed', '\f'], ['a no-break space', '\u00a0'], ['an ideographic space', '\u3000'], ['a line separator', '\u2028'],
+  ])('C22: a stream ends pieces at %s, a space detection keeps', (_name, space) => {
+    const answer = Array.from({ length: 120 }, (_, i) => `word${i}`).join(space);
+    const u = createUnblinder(mapping);
+    let early = '';
+    for (let i = 0; i < answer.length; i += 7) early += u.push(answer.slice(i, i + 7));
+    expect(early.length).toBeGreaterThan(answer.length / 2);
+    expect(early + u.end().text).toBe(unblind(answer, mapping).text);
+  });
+
+  it.each([
+    ['letters outside ASCII', '\u00e9'],
+    ['U+0085, which is no space to detection', '\u0085'],
+  ])('C22: a stream holds text whose words are glued by %s to the end', (_name, glue) => {
+    const answer = Array.from({ length: 120 }, (_, i) => `word${i}`).join(glue);
+    const u = createUnblinder(mapping);
+    let early = '';
+    for (let i = 0; i < answer.length; i += 7) early += u.push(answer.slice(i, i + 7));
+    expect(early).toBe('');
+    expect(u.end().text).toBe(unblind(answer, mapping).text);
+  });
+
+  it('C22: the held text a look reads is the text pushed, whatever its characters', () => {
+    const odd = ['"q"', 'back\\slash', 'nul\u0000', 'lone\ud800', 'low\udc00', 'sep\u2028', 'emoji\u{1F600}', '247,80\u00a0\u20ac', 'Ana Ruiz', 'ana@gestoria.example'];
+    const answer = Array.from({ length: 300 }, (_, i) => odd[i % odd.length]).join(' ');
+    const whole = unblind(answer, mapping);
+    for (const size of [1, 7, 200]) {
+      const u = createUnblinder(mapping);
+      let early = '';
+      for (let i = 0; i < answer.length; i += size) early += u.push(answer.slice(i, i + size));
+      const end = u.end();
+      expect(early.length).toBeGreaterThan(answer.length / 2);
+      expect(early + end.text).toBe(whole.text);
+      expect(end.invented).toEqual(whole.invented);
+    }
+  });
+
+  it('C22: a space that starts a chunk ends a piece', () => {
+    const u = createUnblinder(mapping);
+    let early = '';
+    for (let i = 0; i < 200; i++) early += u.push(` word${i}`);
+    expect(early.length).toBeGreaterThan(600);
   });
 });

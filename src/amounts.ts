@@ -1,6 +1,7 @@
 /** Amount detection, parsing, formatting and the scaling plan. */
 
 import { foldLookalikes } from './fold.js';
+import { matches } from './matches.js';
 
 /** A space that groups thousands: a plain, no-break, narrow no-break or thin space (`1 240,80 €`). */
 const GROUP_SPACE = String.raw`[ \u00a0\u202f\u2009]`;
@@ -108,7 +109,7 @@ export function detectAmounts(text: string): AmountOcc[] {
   const out: AmountOcc[] = [];
   const seen = new Set<number>();
   for (const re of [PREFIX_RE, SUFFIX_RE]) {
-    for (const m of text.matchAll(re)) {
+    for (const m of matches(re, text)) {
       const [s, e] = m.indices!.groups!.n as [number, number];
       if (seen.has(s)) continue;
       const raw = text.slice(s, e);

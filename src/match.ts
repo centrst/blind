@@ -3,6 +3,7 @@
  * for many alternatives that never throws, however long a value is.
  */
 
+import { matches } from './matches.js';
 import { GLUED_PREFIX_SRC, gluedPrefixBefore, UNSPACED_SRC } from './script.js';
 
 export const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -62,7 +63,7 @@ export function alternativesMatcher(alts: string[][], before: string, after: str
   return (text) => {
     if (whole) {
       try {
-        return [...text.matchAll(whole)].map((m) => [m.index, m.index + m[0].length]);
+        return [...matches(whole, text)].map((m) => [m.index, m.index + m[0].length]);
       } catch {
         // The engine compiles on first use and may refuse the pattern only then.
         whole = null;

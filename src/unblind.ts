@@ -321,12 +321,12 @@ function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findL
   // sign, a hidden character in the host), is part of it and stays. That guard reads the text as blind does, and
   // only where a label is found. What is listed in `invented` below is read one way everywhere: as written, as
   // 0.6.0 read it, whatever else the answer holds.
-  const inAddress = new Uint32Array(text.length + 1);
-  if (guards.length) {
+  const inAddress = guards.length ? new Uint32Array(text.length + 1) : null;
+  if (inAddress) {
     for (const a of guards) inAddress.fill(1, a.start + 1, a.end + 1);
     for (let i = 1; i <= text.length; i++) inAddress[i] = (inAddress[i] as number) + (inAddress[i - 1] as number);
   }
-  const labels = found.filter(([start, end]) => !guards.length || inAddress[end] === inAddress[start]);
+  const labels = inAddress ? found.filter(([start, end]) => inAddress[end] === inAddress[start]) : found;
   // Pairs come in order and do not overlap: a pair whose fake holds a label and is longer (`River Meadow-Consulting`)
   // is that pair, not the label.
   const pairs = out.filter((c) => c.what === 'pair');
@@ -518,6 +518,16 @@ export interface Unblinder {
   end(): UnblindResult;
 }
 
+/** A space blind's detection keeps: any but U+FEFF, which it takes out (see `INVISIBLE`). */
+const SEPARATOR = new RegExp(String.raw`(?!${INVISIBLE.source})\s`, 'uy');
+/** Whether `text` has such a space at `i`, an ASCII character read by its code, which costs less than a match. */
+function isSeparator(text: string, i: number): boolean {
+  const c = text.charCodeAt(i);
+  if (c < 0x80) return c === 32 || (c >= 9 && c <= 13);
+  SEPARATOR.lastIndex = i;
+  return SEPARATOR.test(text);
+}
+
 /**
  * Unblind a streamed answer chunk by chunk. A value can arrive split across
  * chunks, so the tail of the stream is held back until it can no longer be
@@ -548,9 +558,6 @@ export interface Unblinder {
  * grows with the answer, not with the holdback. `maxTextLength` counts every
  * chunk pushed, and the push that passes it throws `input-too-large`.
  */
-/** A space blind's detection keeps: any but U+FEFF, which it takes out (see `INVISIBLE`). */
-const SEPARATOR = new RegExp(String.raw`(?!${INVISIBLE.source})\s`, 'gu');
-
 export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblinder {
   const limit = limitOf(opts);
   const prep = guard('unblind', 'reading the mapping', () => prepare(mapping));
@@ -574,8 +581,7 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       checkText(chunk);
       checkSize(total + chunk.length, limit);
       total += chunk.length;
-      SEPARATOR.lastIndex = 0;
-      for (let m = SEPARATOR.exec(chunk); m; m = SEPARATOR.exec(chunk)) if (pending.length || m.index) spaces.push(pending.length + m.index);
+      for (let i = pending.length ? 0 : 1; i < chunk.length; i++) if (isSeparator(chunk, i)) spaces.push(pending.length + i);
       pending += chunk;
       all.push(chunk);
       // A cut reads the held-back tail again, so it waits until the stream holds a few tails' worth.
@@ -586,6 +592,11 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       // word that only grows costs time linear in its length.
       while (reach < spaces.length && (spaces[reach] as number) <= last) reach++;
       if (reach === tried || pending.length < retryAt) return '';
+      // The held text as a new string of the same characters. Joined from pieces of earlier text, it stays stored two
+      // bytes a character once any character needed two, and every pattern below reads it more slowly so; written
+      // afresh, a look whose text needs only one byte a character is read as one-shot reads such text. The copy costs
+      // one pass, as each look already reads it many times.
+      pending = JSON.parse(JSON.stringify(pending)) as string;
       const found = prep.findLabels(pending);
       const guards = found.length ? addressSpans(pending) : [];
       // What the written-out address pattern reads as written comes from the same reading as the addresses.
