@@ -34,6 +34,33 @@ export function literalIndex(values: readonly string[]): (text: string) => Map<n
 }
 
 /**
+ * For each place of a text, the end of the longest of `values` that starts
+ * there and that `keep` accepts, or -1. Each match is looked at once, as
+ * `literalIndex` finds it, and only the longest kept at each start is held,
+ * so what is held is one number for each place of the text, however many
+ * values overlap there.
+ */
+export function literalLongest(values: readonly string[], keep: (index: number, start: number, text: string) => boolean): (text: string) => Int32Array {
+  const lengths = values.map((value) => value.length);
+  const root = automaton(values);
+  return (text) => {
+    const ends = new Int32Array(text.length).fill(-1);
+    let node = root;
+    for (let i = 0; i < text.length; i++) {
+      node = step(root, node, text[i] as string);
+      for (let hit: Node | undefined = node; hit; hit = hit.suffix) {
+        for (const index of hit.values) {
+          const start = i + 1 - lengths[index]!;
+          // Matches end in order, so a later one at a start is always longer.
+          if (keep(index, start, text)) ends[start] = i + 1;
+        }
+      }
+    }
+    return ends;
+  };
+}
+
+/**
  * Which of `values` occur in a text, without their offsets. Each terminal node's
  * suffix chain is walked once per text, so the work is the text's length plus
  * the number of values, and the memory the number of values, however often a

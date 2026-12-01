@@ -428,10 +428,24 @@ function rewrite(text: string, prep: Prepared, invented: string[], found = candi
       }
     }
     if (rep === null) continue;
-    out += text.slice(at, s.start) + rep;
+    out = longer(out, text.slice(at, s.start) + rep);
     at = s.end;
   }
-  return out + text.slice(at, end);
+  return longer(out, text.slice(at, end));
+}
+
+/**
+ * `out` then `more`. A restored text can be far longer than the answer, a long
+ * real value given back for each copy of a short fake; one longer than the
+ * engine lets a string be is refused as too large, not as an internal error.
+ */
+function longer(out: string, more: string): string {
+  try {
+    return out + more;
+  } catch (e) {
+    if (e instanceof RangeError) throw new BlindError('input-too-large', 'unblind: input-too-large (the restored text is longer than a string can be)');
+    throw e;
+  }
 }
 
 /** The `maxTextLength` of `opts`, checked. */

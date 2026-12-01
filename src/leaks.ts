@@ -4,7 +4,7 @@ import { dateKey, detectDates } from './dates.js';
 import { lowerCased, oneLetterPart, shortNamePart, stopWordValue, twoLetterStop, writtenAs } from './detect.js';
 import { foldLookalikes, skeleton } from './fold.js';
 import { TextLanguage } from './language.js';
-import { literalIndex } from './literal-index.js';
+import { literalIndex, literalLongest } from './literal-index.js';
 import { alternativesMatcher, flexAtoms, literalAtoms } from './match.js';
 import { gluedPrefixBefore, unspaced, wordEdges } from './script.js';
 import type { DateOrder, Kind, LeakHit, LeakReport, UnenforcedKnown } from './types.js';
@@ -238,19 +238,24 @@ function prepare(all: Original[], deny: string[]): Prepared {
 export function hostFinder(hosts: Iterable<string>): (text: string) => Array<[number, number]> {
   const values = [...new Set([...hosts].map((h) => norm(h).trim()).filter(Boolean))];
   if (values.length === 0) return () => [];
-  const find = literalIndex(values);
+  // Only the longest host at each start is held as the text is read, so what is held grows with the text, not with
+  // the text times the hosts that overlap in it.
+  const find = literalLongest(values, (index, i, hay) => {
+    const n = values[index] as string;
+    return hasEdges(hay, n, i, wholeWordOf('domain', n));
+  });
   return (text) => {
     const sk = skeleton(foldLookalikes(text));
-    const hay = sk.text;
+    const ends = find(sk.text);
     const at = (i: number): number => sk.from[i] ?? i;
-    const all: Array<[number, number]> = [];
-    for (const [index, offsets] of find(hay)) {
-      const n = values[index] as string;
-      for (const i of offsets) if (hasEdges(hay, n, i, wholeWordOf('domain', n))) all.push([at(i), at(i + n.length - 1) + 1]);
-    }
-    all.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
     const out: Array<[number, number]> = [];
-    for (const r of all) if (!out.length || r[0] >= (out[out.length - 1] as [number, number])[1]) out.push(r);
+    let last = 0;
+    for (let i = 0; i < ends.length; i++) {
+      const e = ends[i] as number;
+      if (e < 0 || i < last) continue;
+      out.push([at(i), at(e - 1) + 1]);
+      last = e;
+    }
     return out;
   };
 }

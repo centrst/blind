@@ -721,7 +721,7 @@ export class Surrogates {
     const h = host.toLowerCase().replace(/\.$/, '');
     if (this.opts.isAllowedHost(h)) return host;
     const { prefix, reg } = splitHost(h);
-    // A host that got a host of its own on this turn or an earlier one (see `wholeHost`) keeps it.
+    // A host the mapping already holds, from this call or an earlier turn, keeps that fake however it is written.
     const own = prefix ? this.ownHost(h) : undefined;
     if (own) return own;
     const lang = hostLanguage(h) ?? this.around(around);
@@ -733,11 +733,15 @@ export class Surrogates {
       this.log.reserve('domain', reg, fakeReg);
     }
     if (!prefix) return fakeReg;
+    // Short and common labels stay, unless the labels before the registrable part write a held host (`x.co` of
+    // `x.co.ab.io` with `x.co` known): then each of them gets a fake word.
+    const held = this.opts.heldHosts?.size ? (this.heldFinder ??= hostFinder(this.opts.heldHosts))(prefix).length > 0 : false;
     const fp = prefix
       .split('.')
-      .map((l) => (N.COMMON_LABELS.has(l) || l.length <= 2 ? l : this.localWord(l, lang)))
+      .map((l) => (!held && (N.COMMON_LABELS.has(l) || l.length <= 2) ? l : this.localWord(l, lang)))
       .join('.');
     const out = `${fp}.${fakeReg}`;
+    this.memo.set(`host|${h}`, out);
     this.log.reserve('domain', h, out);
     return out;
   }
@@ -745,7 +749,9 @@ export class Surrogates {
   /**
    * A fake for the whole of `host`, one it alone has, none of its labels kept:
    * for an address host that holds a held host (`x.co.ab.io`), where `domain`
-   * would keep the short labels before its registrable part.
+   * would keep the short labels before its registrable part. A host the
+   * mapping already holds keeps that fake (see `ownHost`), so one host never
+   * gets two.
    */
   private wholeHost(host: string, around?: Lang): string {
     const h = host.toLowerCase().replace(/\.$/, '');
@@ -753,22 +759,19 @@ export class Surrogates {
     let out = this.ownHost(h);
     if (!out) {
       out = this.genDomain(hostLanguage(h) ?? this.around(around));
-      this.memo.set(`whole|${h}`, out);
+      this.memo.set(`host|${h}`, out);
       this.log.reserve('domain', h, out);
     }
     return out;
   }
 
   /**
-   * The host of its own `h` got on this turn, or on an earlier one: a carried
-   * pair for the whole of `h` whose fake is one label and `.example`, as
-   * `wholeHost` draws them, where `domain` would have kept `h`'s first labels.
+   * The fake the mapping already holds for the whole of the host `h`, its
+   * first labels included: one drawn on this call, by `domain` or
+   * `wholeHost`, or a pair carried from an earlier turn.
    */
   private ownHost(h: string): string | undefined {
-    const now = this.memo.get(`whole|${h}`);
-    if (now) return now;
-    const carried = this.memo.get(`domain|${h}`);
-    return carried !== undefined && carried.split('.').length === 2 ? carried : undefined;
+    return this.memo.get(`host|${h}`) ?? this.memo.get(`domain|${h}`);
   }
 
   /**
@@ -1339,38 +1342,32 @@ export class Surrogates {
     // fake is drawn for it, so a later turn finds only that one in the mapping.
     let fake = whole && !this.opts.isAllowedHost(dom.toLowerCase()) ? `${this.localFake(local, lang)}${sign}${this.wholeHost(dom, lang)}` : this.address(local, sign, dom, lang);
     let fakeLocal = fake.slice(0, fake.lastIndexOf(sign));
-    // The leak check reads the address without the separators before its first letter or digit (`-team@`). Where the
-    // host was read shorter than it might go (`yahoo.com%2Emx@other.example`), the longer reading counts too.
-    // Every mailbox the local part holds counts: the whole of it and what follows each separator in it
-    // (`cedar.example+info` holds `info`, `+info` holds `+info` and `info`), as an address glued after another one
-    // reads. The known mailboxes at the host are read from the local part's last character back, one character at a
-    // time, and the reading stops at the first one no known mailbox there has, so neither a long local part, a long
-    // known mailbox nor a long known list costs more than reading the local part once.
-    const lowerLocal = local.toLowerCase();
-    const boxes = new Set<string>();
-    /** The known mailboxes at `host` that `text` ends in, each starting `text` or after a separator in it. */
-    const endings = (text: string, host: string | undefined, found: (box: string) => void): void => {
+    // No known mailbox is kept in the fake. The leak check reads an address without the separators before its first
+    // letter or digit (`-team@`), and every mailbox a local part holds: the whole of it and what follows each separator
+    // in it (`cedar.example+info` holds `info`, `dana+info` holds `+info` and `info`), as an address glued after another
+    // one reads. Where the host was read shorter than it might go (`yahoo.com%2Emx@other.example`), the longer reading
+    // counts too. Where the fake keeps the local part, or the end of it, as written (`dana+info` gives `prescott+info`,
+    // `info` a role word), the longest known mailbox it ends in gets a fake word for each word of it, and the words
+    // before it stay as the fake has them, so a long local part does not grow. The known mailboxes at the host are read
+    // from the fake's last character back, one character at a time, and the reading stops at the first one no known
+    // mailbox there has, so neither a long local part, a long known mailbox nor a long known list costs more than
+    // reading the fake once.
+    let tail = 0;
+    const lowerFake = fakeLocal.toLowerCase();
+    /**
+     * The known mailboxes at `host` that the fake ends in, each starting it, after a separator in it, or with a
+     * separator of its own (`+info` in `dana+info`).
+     */
+    const endings = (host: string | undefined): void => {
       if (host === undefined) return;
       let node = (this.heldBoxes ??= Surrogates.boxesByHost(this.opts.heldEmails)).get(host.toLowerCase());
-      for (let i = text.length - 1; node && i >= 0; i--) {
-        node = node.next.get(text[i] as string);
-        if (node?.box !== undefined && (i === 0 || !/[a-z0-9]/.test(text[i - 1] as string))) found(node.box);
+      for (let i = lowerFake.length - 1; node && i >= 0; i--) {
+        node = node.next.get(lowerFake[i] as string);
+        if (node?.box !== undefined && (i === 0 || !/[a-z0-9]/.test(lowerFake[i - 1] as string) || !/[a-z0-9]/.test(lowerFake[i] as string))) tail = Math.max(tail, node.box.length);
       }
     };
-    endings(lowerLocal, dom, (box) => boxes.add(box));
-    endings(lowerLocal, fullHost, (box) => boxes.add(box));
-    // No known mailbox the local part holds is kept in the fake where the fake keeps the local part, or the end of
-    // it, as written (`dana+info` gives `prescott+info`, `info` a role word): the longest one kept gets a fake word for
-    // each word of it, and the words before it stay as the fake has them, so a long local part does not grow.
-    let tail = 0;
-    if (boxes.size) {
-      const lowerFake = fakeLocal.toLowerCase();
-      const kept = (box: string): void => {
-        if (boxes.has(box)) tail = Math.max(tail, box.length);
-      };
-      endings(lowerFake, dom, kept);
-      endings(lowerFake, fullHost, kept);
-    }
+    endings(dom);
+    endings(fullHost);
     if (tail) {
       fakeLocal = fakeLocal.slice(0, fakeLocal.length - tail) + fakeLocal.slice(fakeLocal.length - tail).replace(/\p{L}[\p{L}\p{M}]*|\d+/gu, (run) => (/\d/.test(run) ? this.digitsLike(run, false) : this.localWord(run.toLowerCase(), lang)));
       const host = this.opts.isAllowedHost(dom.toLowerCase()) ? (N.unownableMailbox(fakeLocal, dom) ? dom : this.providerHost(dom)) : whole ? this.wholeHost(dom, lang) : this.domain(dom, lang);
