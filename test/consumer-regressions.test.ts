@@ -2396,6 +2396,16 @@ describe('round 27', () => {
     roundTrips(r, [text]);
   });
 
+  it('C2: the same where the registrable part of the longer host is held from elsewhere in the text', () => {
+    const text = 'https://xy.example/s https://t.example/u?to=kim@mail.' + 'ab.' + 'xy%2Eexample';
+    const r = blind([text], { seed: 'review', replaceWith: 'fake' });
+    // A rule that asked whether the whole host, not its labels before the registrable part, holds a held host would
+    // keep `mail.ab` here (`prescott@mail.ab.harbour-advisory%2Eexample`), with leaks.ok true.
+    expect(r.texts[0]).toBe('https://harbour-advisory.example/s https://fernhill-consulting.example/u?to=prescott@oakridge-accounts%2Eexample');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
   it.each(['x%2E' + 'co%2Eab%2Eio', 'x%2E' + 'co.ab.io', 'x.' + 'co%2Eab%2Eio'])('C2/C21: a carried fake that keeps a host now in known is withheld however the link escapes its dots: %s', (written) => {
     const first = blind(['Write kim@x.' + 'co.ab.io now.'], { seed: 'review', replaceWith: 'fake' });
     const next = later([`See https://invoice.example/c/kim@${written} again.`], first.mapping, [{ kind: 'domain', value: 'x.' + 'co' }]);
