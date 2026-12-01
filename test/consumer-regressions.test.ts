@@ -1087,7 +1087,13 @@ describe('round 7', () => {
           return false;
         }
       };
-      if (decodes(link) && !decodes(r.texts[0]!.slice('Link: '.length))) worse.push(`${i}:no longer decodes`);
+      const out = r.texts[0]!.slice('Link: '.length);
+      if (decodes(link) && !decodes(out)) worse.push(`${i}:no longer decodes`);
+      // No link grows by more than a small factor: each held host is written once, however they are glued.
+      if (out.length > 3 * link.length + 64) worse.push(`${i}:${out.length} characters from ${link.length}`);
+      // The known address with an escaped dot after the allowed `post.example` is gone, read decoded.
+      const read = decodes(out) ? decodeURIComponent(out) : out;
+      if (read.toLowerCase().includes('team@post.example.example')) worse.push(`${i}:known address`);
     });
     expect(worse).toEqual([]);
     // The comparison has teeth: this branch replaces nearly all of these words, and fewer stay than under 0.6.0.
@@ -1801,6 +1807,76 @@ describe('round 15', () => {
     for (const id of ids) expect(now).not.toContain(id);
     // Where round 14 or 0.6.0 broke the escape, the pinned text shows it.
     if (!decodes(round14) || !decodes(was)) expect(now).not.toBe(round14);
+    roundTrips(r, [text]);
+  });
+});
+
+const LINKS_R16: Array<{ title: string; text: string; opts: { allowDomains?: string[]; known: KnownValue[] }; gone: string[]; now: string; was: string; wasOk: boolean }> = [
+  { title: "a known address read on past an escaped dot after an allowed host", text: "https://invoice.example/i/t%65am%40post.example%2Eex%61m%70le", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"team@post.example.example"}]}, gone: ["team@post.example.example"], now: "https://harbour-advisory.example/i/fairclough%40prescott." + "fernhill-consulting%2Eexample", was: "https://harbour-advisory.example/i/t%88am%40post.example%2Eex%61m%70le", wasOk: true },
+  { title: "a short held host opening a local part read by 0.6.0's own pattern", text: "https://invoice.example/i/ab.io1234an%61@host.example", opts: {"known":[{"kind":"domain","value":"ab.io"},{"kind":"domain","value":"quorvex.example"}]}, gone: ["ab.io"], now: "https://harbour-advisory.example/i/fairclough.fraser8812prescott@fernhill-consulting.example", was: "https://harbour-advisory.example/i/ab.uv2209fj%42@fernhill-consulting.example", wasOk: true },
+  { title: "an escaped short held host opening a local part", text: "https://invoice.example/i/%61b.io9bx%37@host.example", opts: {"known":[{"kind":"domain","value":"ab.io"},{"kind":"domain","value":"quorvex.example"}]}, gone: ["ab.io"], now: "https://harbour-advisory.example/i/prescott.fairclough8bx8@fernhill-consulting.example", was: "https://harbour-advisory.example/i/%61b.io9bx%88@fernhill-consulting.example", wasOk: true },
+  { title: "a short held host with an escaped letter inside a local part", text: "https://invoice.example/i/12345ab.i%6F3f9-ana@host.example", opts: {"known":[{"kind":"domain","value":"ab.io"}]}, gone: ["ab.io"], now: "https://harbour-advisory.example/i/88120fairclough.fraser9f3-prescott@fernhill-consulting.example", was: "https://harbour-advisory.example/i/88120zf.i%4F4f2-prescott@fernhill-consulting.example", wasOk: true },
+  { title: "a lone high-byte escape before digits glued to a held host", text: "https://invoice.example/i/%A912345quorvex.example", opts: {"known":[{"kind":"domain","value":"quorvex.example"}]}, gone: ["12345"], now: "https://harbour-advisory.example/i/%U812092fernhill-consulting.example", was: "https://harbour-advisory.example/i/%U812092jlftytp.example", wasOk: true },
+  { title: "a lower-case escaped line break before a held host", text: "https://invoice.example/share?text=Invoice%0aquorvex.example", opts: {"known":[{"kind":"domain","value":"quorvex.example"}]}, gone: ["quorvex"], now: "https://harbour-advisory.example/share?text=Invoice%0afernhill-consulting.example", was: "https://harbour-advisory.example/share?text=Invoice%7vdfbzfjl.example", wasOk: true },
+  { title: "a lower-case UTF-8 letter glued before a held host", text: "https://invoice.example/share?text=Caf%c3%a9quorvex.example", opts: {"known":[{"kind":"domain","value":"quorvex.example"}]}, gone: ["quorvex"], now: "https://harbour-advisory.example/share?text=Caf%c3%a9fernhill-consulting.example", was: "https://harbour-advisory.example/share?text=Caf%c3%u8dfbzfjl.example", wasOk: true },
+];
+
+const EXTRA_R16: Array<{ title: string; text: string; seed: string; known: string[]; now: string; ok: boolean; was: string; wasOk: boolean }> = [
+  { title: "overlapping held hosts: one fake each, no text written twice, withheld as before", text: "https://cdn.payhost.example/i/quorvex.example.example/x", seed: "review", known: ["quorvex.example","example.example"], now: "https://cdn.harbour-advisory.example/i/fernhill-consulting.example.example/x", ok: false, was: "https://cdn.harbour-advisory.example/i/quorvex.example.example/x", wasOk: false },
+  { title: "a host read on past an escaped dot stops where another address's local part starts", text: "See https://app.payhost.example/u/ops%40zenmail.test%2E%41%69nf%6f%2B%40harlow.example", seed: "r7", known: [], now: "See https://app.westerly-partners.example/u/granger%40clinica-sur.example%2Eedmund%2B%40oakridge-services.example", ok: true, was: "See https://app.westerly-partners.example/u/granger%40clinica-sur.example%2E%41%69nf%6f%6B%40oakridge-services.example", wasOk: true },
+  { title: "a short held host in a local part whose host went into the next address", text: "https://app.payhost.example/r?x=ab.io12%61@team.example-belen@cedar.example", seed: "r8", known: ["ab.io"], now: "https://app.north-consulting.example/r?x=annabel.hilary47a@kestrel-partners.example-jeffrey@kestrel-design.example", ok: true, was: "https://app.north-consulting.example/r?x=ab.io12%47@kestrel-partners.example-annabel@kestrel-design.example", wasOk: false },
+];
+
+describe('round 16', () => {
+  it.each(EXTRA_R16)('C2: $title, never worse than 0.6.0', ({ text, seed, known, now, ok, wasOk }) => {
+    const r = blind([text], { seed, replaceWith: 'fake', known: known.map((value) => ({ kind: 'domain' as const, value })) });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(ok);
+    // Withheld only where 0.6.0 withheld it too; 0.6.0 wrote `was`.
+    if (!ok) expect(wasOk).toBe(false);
+    expect(now.length).toBeLessThan(2 * text.length + 64);
+    roundTrips(r, [text]);
+  });
+
+  /** `t` decoded where it decodes, as written otherwise, in lower case. */
+  const read = (t: string): string => {
+    try {
+      return decodeURIComponent(t).toLowerCase();
+    } catch {
+      return t.toLowerCase();
+    }
+  };
+  const glued: Array<[string, (k: number) => string, KnownValue[]]> = [
+    ['a dotless host held because another link names it', (k) => `Wiki: http://buildbox/start and https://invoice.example/i/${'buildbox'.repeat(k)}`, []],
+    ['a dotted host in `known`', (k) => `https://invoice.example/i/${'quorvex.example'.repeat(k)}`, [{ kind: 'domain', value: 'quorvex.example' }]],
+    ['a dotless host in `known`', (k) => `https://invoice.example/i/${'intranet'.repeat(k)}`, [{ kind: 'domain', value: 'intranet' }]],
+  ];
+
+  it.each(glued)('C2: held hosts glued to one another are each written once as the fake one alone gets, and the text stays about as long: %s', (_input, text, known) => {
+    const one = blind([text(1)], { seed: 'review', replaceWith: 'fake', known });
+    const fake = (one.texts[0] as string).slice((one.texts[0] as string).lastIndexOf('/i/') + 3);
+    for (const k of [2, 3, 500, 4000]) {
+      const r = blind([text(k)], { seed: 'review', replaceWith: 'fake', known });
+      const out = r.texts[0] as string;
+      // Round 15 wrote a scrambled copy of the rest of the run after each host: 1 MB from 4 KB at k = 500.
+      expect(out.slice(out.lastIndexOf('/i/') + 3)).toBe(fake.repeat(k));
+      expect(out.length).toBeLessThan(4 * text(k).length);
+      expect(r.leaks.ok).toBe(true);
+      roundTrips(r, [text(k)]);
+    }
+  });
+
+  timed('held hosts glued to one another take time linear in their number', () => {
+    for (const [input, text, known] of glued) expectLinear(`${input}, repeated`, (k) => blind([text(k)], { seed: 'review', replaceWith: 'fake', known }), 2000);
+  });
+
+  it.each(LINKS_R16)('C2: $title, never worse than 0.6.0', ({ text, opts, gone, now, wasOk }) => {
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', ...opts });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(true);
+    for (const g of gone) expect(read(now)).not.toContain(g);
+    // 0.6.0 wrote `was`; where the branch withheld these before this round, 0.6.0 passed them (`wasOk`).
+    if (gone.includes('ab.io')) expect(wasOk).toBe(true);
     roundTrips(r, [text]);
   });
 });

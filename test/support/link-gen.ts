@@ -8,7 +8,10 @@
  * (`quo%72vex.example`, `quorvex%2Eexample`), after a separator, glued to
  * what comes before, or right after an address (`ana@host.example12345...`),
  * with an escape before them now and then: a control character (`%0A`), a
- * UTF-8 character (`%C3%A9`) or an escaped digit (`%35`),
+ * UTF-8 character (`%C3%A9`) or an escaped digit (`%35`), held hosts glued
+ * to one another (`quorvex.examplequorvex.example`, the dotless `intranet`
+ * repeated), and a known address written with an escaped dot after an
+ * allowed host (`t%65am%40post.example%2Eex%61m%70le`),
  * from fixed sequences, so the same seed gives the same links. Every value is
  * invented and every host is under `.example`. `scripts/kept-by-060.ts`
  * rebuilds `kept-by-060.json` from them.
@@ -29,8 +32,9 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
   // A second sequence for the glued identifiers, so the rest of each link is what it was before they were added.
   let seed2 = seed0 + 7;
   const next2 = (k: number): number => ((seed2 = (Math.imul(seed2, 1103515245) + 12345) >>> 0) >>> 16) % k;
-  // Digits, letters and digits, and letters only: 0.6.0 scrambled the first two with the host's first label.
-  const IDS = ['12345', '73019', 'ab12cd34', 'q7x2m9', '9b', 'tuvwxy', 'kqzrnv'];
+  // Digits, letters and digits, and letters only: 0.6.0 scrambled the first two with the host's first label. The two-
+  // character one ends in `q`, which starts no fake host label, so a scrambled digit before a fake host never reads as it.
+  const IDS = ['12345', '73019', 'ab12cd34', 'q7x2m9', '9q', 'tuvwxy', 'kqzrnv'];
   const pick = <T>(xs: readonly T[]): T => xs[next(xs.length)] as T;
   // No word of the fake host lists (`vidal` is one), so a fake host never reads as a word left in place.
   const NAMES = ['ana', 'ruiz', 'belen', 'ortega', 'dana', 'mercer', 'rosa', 'quillon', 'ines', 'marlow'];
@@ -88,6 +92,16 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
       path += ['', '', '', '%0A', '%09', '%7F', '%C3%A9', '%E2%80%9C', '%35'][next2(9)] as string;
       path += next2(2) ? `${id}${held}` : `${held}${id}`;
     }
+    if (next2(4) === 0) {
+      // Held hosts glued to one another, dotted or dotless: each is replaced once, and the link stays about as long.
+      const glued = ['quorvex.example', 'intranet', 'quo%72vex.example'][next2(3)] as string;
+      path += `/${glued.repeat(2 + next2(6))}`;
+      hosts.push(glued === 'intranet' ? 'intranet' : 'quorvex');
+    }
+    if (next2(5) === 0) {
+      // The known address `team@post.example.example`, its host read on past an escaped dot after the allowed `post.example`.
+      path += `/${['team', 't%65am', 'te%61m'][next2(3)] as string}${['%40', '@'][next2(2)] as string}post.example${['%2E', '%2e'][next2(2)] as string}${['example', 'ex%61m%70le'][next2(2)] as string}`;
+    }
     links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)], ids });
   }
   return links;
@@ -113,7 +127,12 @@ export function idLeft(out: string, id: string): boolean {
 }
 
 /** The options each generated link is blinded with, the same for 0.6.0 and for this branch. */
-export const LINK_OPTIONS = (i: number) => ({ seed: `cmp-${i}`, replaceWith: 'fake' as const, known: [{ kind: 'domain' as const, value: 'quorvex.example' }] });
+export const LINK_OPTIONS = (i: number) => ({
+  seed: `cmp-${i}`,
+  replaceWith: 'fake' as const,
+  allowDomains: ['post.example'],
+  known: [{ kind: 'domain' as const, value: 'quorvex.example' }, { kind: 'domain' as const, value: 'intranet' }, { kind: 'email' as const, value: 'team@post.example.example' }],
+});
 
 /** A short fingerprint of the generated links (FNV-1a over their text), so a fixture built from other links is refused. */
 export function linksFingerprint(links: readonly GeneratedLink[]): string {

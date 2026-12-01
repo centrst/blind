@@ -123,10 +123,12 @@ function prepare(mapping: Mapping): Prepared {
 /** A label of a substitute host blind draws: two or more words of letters joined by hyphens (`north-consulting`). */
 const DRAWN_LABEL = /^\p{L}{2,}(?:-\p{L}{2,})+$/u;
 /**
- * Every host label blind draws itself (see `genDomain`): a name and a noun from
- * one language's lists, in that language's order. A label a caller's mapping
- * supplies (`well-known.example`) may be an ordinary word, so it is never given
- * back alone.
+ * Every host label spelled as blind draws its own (see `genDomain`): a name
+ * and a noun from one language's lists, in that language's order. Eligibility
+ * is by spelling, wherever the mapping got the label: one spelled otherwise
+ * (`well-known.example`) may be an ordinary word, so it is never given back
+ * alone, and a caller's label spelled like one of blind's
+ * (`meadow-consulting.example`) is.
  */
 const BLIND_LABELS = new Set(
   Object.entries(FAKES).flatMap(([lang, l]) => l.domainNames.flatMap((name) => l.domainNouns.map((noun) => (lang === 'es' ? `${noun}-${name}` : `${name}-${noun}`)))),
