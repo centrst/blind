@@ -90,7 +90,7 @@ describe('model download manifest, offline', () => {
     // A second run keeps the checked files and fetches only the absences again.
     const again = stubFetch(manifest);
     expect((await download(again, target, manifest)).map((r) => r.outcome)).toEqual(MANIFEST.map((e) => (e.sha256 === null ? 'absent' : 'present')));
-    expect(again.calls.every((c) => c.startsWith('HEAD '))).toBe(true);
+    expect(again.calls.sort()).toEqual(manifest.filter((e) => e.sha256 === null).map((e) => `HEAD ${entryUrl(e)}`).sort());
   });
 
   it('C47: a card whose front matter does not say apache-2.0 stops the download before the licence is written', async () => {

@@ -2,6 +2,12 @@
 
 All notable changes to this project are written down here. Changesets writes each version's entry from the notes in `.changeset`, grouped as major, minor and patch changes. The project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.6.1
+
+### Patch Changes
+
+- 532b026: Restore lower-case person fakes only when the mapping contains the exact spelling.
+
 ## 0.6.0
 
 ### Minor Changes

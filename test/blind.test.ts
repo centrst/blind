@@ -775,6 +775,32 @@ describe('random mode by kind', () => {
   });
 });
 
+describe('restoring person fakes', () => {
+  it('C1/unit: an earlier person fake does not rewrite a lower-case word absent from the mapping', () => {
+    const first = blind(['"Eulalia Quenby" <eulalia@quenby-office.example>'], {
+      replaceWith: 'fake', known: [], keep: ['amount', 'date'], seed: 'seed-59',
+    });
+    const text = 'Please order more holly for the front door.';
+    const next = blind([text], { known: [], mapping: first.mapping });
+    expect(next.mapping.pairs).toContainEqual({ kind: 'person', real: 'Eulalia', fake: 'Holly' });
+    expect(next.texts).toEqual([text]);
+    expect(unblind(text, next.mapping).text).toBe(text);
+
+    const reply = 'I ordered holly. Holly sent a note to HOLLY.';
+    const expected = 'I ordered holly. Eulalia sent a note to EULALIA.';
+    expect(prepareUnblinder(next.mapping).unblind(reply).text).toBe(expected);
+    const stream = createUnblinder(next.mapping);
+    expect(stream.push('I ordered hol') + stream.push('ly. Holly sent a note to HOLLY.') + stream.end().text).toBe(expected);
+  });
+
+  it('C1/unit: a lower-case person fake written in the mapping still restores exactly', () => {
+    const text = 'eulalia replied.';
+    const { texts, mapping } = blind([text], { known: [{ kind: 'person', value: 'eulalia' }], seed: 'seed-59' });
+    expect(mapping.pairs).toContainEqual({ kind: 'person', real: 'eulalia', fake: 'holly' });
+    expect(unblind(texts[0]!, mapping).text).toBe(text);
+  });
+});
+
 describe('unblind against a hand-made mapping', () => {
   const m: Mapping = {
     version: 1, seed: 's', replaceWith: 'fake', factor: 1.2, dayShift: 14, dateOrder: 'dmy', refYear: 2026, pairs: [
