@@ -96,7 +96,7 @@ describe('PairLog', () => {
     expect(log.keys()).toEqual(['estival servicios']);
   });
 
-  it('C1/unit: another letter case comes back through the first pair, a name in the case it is written in, anything else as stored', () => {
+  it('C1/unit: a case variant falls back to the first pair except for an unmapped lower-case person fake', () => {
     const log = new PairLog([
       { kind: 'person', real: 'Ana', fake: 'Lucia' },
       { kind: 'person', real: 'ANA', fake: 'LUCIA' },
@@ -105,7 +105,7 @@ describe('PairLog', () => {
     ]);
     expect(log.pairs).toEqual([]);
     expect(log.restore('LUCIA')).toBe('ANA');
-    expect(log.restore('lucia')).toBe('ana');
+    expect(log.restore('lucia')).toBeUndefined();
     expect(log.restore('LuCia')).toBe('Ana');
     expect(log.restore('BROOKFIELD')).toBe('VALDECAÑAS');
     expect(log.restore('LUCIA@GRUPO-RIBERA.EXAMPLE')).toBe('Ana@ondara.example');

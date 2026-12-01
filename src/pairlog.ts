@@ -1,4 +1,4 @@
-import { adaptCase } from './case.js';
+import { adaptCase, habit } from './case.js';
 import type { Kind, Pair } from './types.js';
 
 /** Kinds unblind gives back in the letter case the text writes the fake in. */
@@ -8,7 +8,8 @@ const NAMED = new Set<Kind>(['person', 'org', 'place']);
  * The real-to-fake pair log, and the one rule unblind reads it by. A fake
  * written exactly as a pair has it gives back that pair's real value. The same
  * fake in another letter case gives back the first pair with that fake, a name
- * in the case it is written in. Every fake blind writes is claimed here first
+ * in the case it is written in. Lower-case person fakes require an exact pair
+ * because they may be ordinary words. Every fake blind writes is claimed here first
  * and gets a pair as written, so one fake never stands for two values and a
  * value restores exactly, whatever its case or spelling.
  */
@@ -108,7 +109,7 @@ export class PairLog {
     const hit = this.exact.get(fake);
     if (hit) return hit.real;
     const p = this.folded.get(fake.toLowerCase());
-    if (!p) return undefined;
+    if (!p || (this.caseHabit && p.kind === 'person' && habit(fake) === 'lower')) return undefined;
     return this.caseHabit && NAMED.has(p.kind) ? adaptCase(fake, p.real) : p.real;
   }
 }

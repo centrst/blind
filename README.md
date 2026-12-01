@@ -202,6 +202,8 @@ async function turn(userText: string): Promise<string> {
 
 So "Sophia Ward <sophia@ward-bookkeeping.example>" in the first message and a plain "Sophia" in the third both become the same fake, and the model can follow the thread.
 
+A lower-case person fake is restored only if that exact spelling appears in the mapping. This keeps ordinary words like `holly` as written when the mapping only contains the name `Holly`.
+
 ## Streaming
 
 `createUnblinder` takes the answer chunk by chunk. A fake name or amount can arrive split across two chunks, so it holds back the tail of the stream until nothing in it can still be part of a value. The pieces joined are exactly what `unblind` returns for the whole answer, for any chunking (C22). It keeps the whole answer in memory until `end`, because the `invented` list is worked out over the whole answer so it matches what `unblind` reports.
