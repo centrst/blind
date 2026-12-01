@@ -1907,7 +1907,7 @@ describe('round 16', () => {
     expect(r.leaks.ok).toBe(true);
     for (const g of gone) expect(read(now)).not.toContain(g);
     // 0.6.0 wrote `was`; where the branch withheld these before this round, 0.6.0 passed them (`wasOk`).
-    if (gone.includes('ab.io')) expect(wasOk).toBe(true);
+    if (gone.some((g) => g === 'ab.io')) expect(wasOk).toBe(true);
     roundTrips(r, [text]);
   });
 });
