@@ -238,4 +238,3 @@ git worktree add ../blind-060 "$(git log --format=%H -1 --grep '^Release Blind 0
 (cd ../blind-060 && pnpm install --frozen-lockfile && pnpm build)
 pnpm kept-by-060 ../blind-060/dist/index.js
 ```
-

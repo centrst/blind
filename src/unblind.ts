@@ -359,7 +359,16 @@ function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findL
   for (const s of emailSpans(text, stretches)) {
     if (prep.log.knows(text.slice(s.start, s.end))) continue;
     // An address inside a fake URL belongs to that URL.
-    if (pairSpans.some((p) => s.start < p.end && p.start < s.end)) continue;
+    // Pairs come in order and do not overlap, so their ends are in order too: the first that ends after the address
+    // starts is the only one that can overlap it, found by halving, not by looking at every pair.
+    let lo = 0;
+    let hi = pairSpans.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((pairSpans[mid] as Candidate).end <= s.start) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo < pairSpans.length && (pairSpans[lo] as Candidate).start < s.end) continue;
     out.push({ ...at(s.start, s.end), what: 'invented', kind: s.kind, priority: 101 });
   }
   // Amounts are read in the fold of the text, so a fake written with full-width digits is found.
