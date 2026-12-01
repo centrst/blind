@@ -975,26 +975,50 @@ export class Surrogates {
     }
     let f = 0;
     let before = 0;
+    // The addresses read above, in order, and how far the last one before a hit reaches: no glued run reaches back past it.
+    const addresses = pieces.slice();
+    let ahead = 0;
+    let reached = 0;
     held.forEach(([start, end, host], k) => {
       if (dropped.has(k)) return;
       // Hits and fallback addresses come in order: skip the addresses that end before this hit.
       while (f < fallback.length && (fallback[f] as Piece).end <= start) f++;
       if (f < fallback.length && (fallback[f] as Piece).start < end) return;
-      // Letters or digits glued before the host (`12345quorvex.example`) are scrambled where 0.6.0 scrambled the
-      // token they made with the host's first label (six letters or digits or more, a digit among them), and left to
-      // the words around them otherwise. An escape before them stays whole (`%2F9bquorvex.example` scrambles `9b`),
-      // and so does a double-encoded one (`%2540quorvex.example`, an encoded at sign, scrambles nothing).
-      let first = start;
-      while (first > before && /[A-Za-z0-9]/.test(s[first - 1] as string)) first--;
-      if (first >= 1 && ANY_ESCAPE.test(s.slice(first - 1, first + 2))) {
-        first = Math.min(start, first + 2);
-        if (s.slice(first - 3, first) === '%25' && /^[0-9A-Fa-f]{2}/.test(s.slice(first, start))) first = Math.min(start, first + 2);
+      for (; ahead < addresses.length && (addresses[ahead] as Piece).start < start; ahead++) reached = Math.max(reached, Math.min((addresses[ahead] as Piece).end, start));
+      const floor = Math.max(before, reached, f > 0 ? (fallback[f - 1] as Piece).end : 0);
+      // Letters or digits glued before the host (`12345quorvex.example`, `ana@host.example12345quorvex.example`) are
+      // scrambled where 0.6.0 scrambled the token they made with the host's first label (six letters or digits or
+      // more, a digit among them), reading back no further than the piece before them, and left to the words around
+      // them otherwise. 0.6.0's token took in the two characters after a `%`. An escape of a letter or digit there
+      // (`1234%356quorvex`) is part of the identifier and is written as the escape of its new character; an escape of
+      // any other printable character (`%2Fabcquorvex`), or a double-encoded one (`%2540quorvex`, an at sign), stays as
+      // written and only what follows it is scrambled; after any other `%` (`100%12345quorvex`) the two characters are
+      // the identifier's, as 0.6.0 read them.
+      let raw = start;
+      while (raw > floor && /[A-Za-z0-9]/.test(s[raw - 1] as string)) raw--;
+      const token = s.slice(raw, start) + (/^[A-Za-z0-9]*/.exec(s.slice(start, end))?.[0] ?? '');
+      let first = raw;
+      if (raw > floor && ANY_ESCAPE.test(s.slice(raw - 1, raw + 2))) {
+        const printable = (code: number): boolean => code >= 0x20 && code < 0x7f && !/[A-Za-z0-9]/.test(String.fromCharCode(code));
+        const code = parseInt(s.slice(raw, raw + 2), 16);
+        if (/[A-Za-z0-9]/.test(String.fromCharCode(code))) first = raw - 1;
+        else if (printable(code)) {
+          first = raw + 2;
+          if (code === 0x25 && /^[0-9A-Fa-f]{2}/.test(s.slice(first, start)) && printable(parseInt(s.slice(first, first + 2), 16))) first += 2;
+        }
       }
+      first = Math.min(first, start);
       const lead = s.slice(first, start);
-      const token = lead + (/^[A-Za-z0-9]*/.exec(s.slice(start, end))?.[0] ?? '');
-      const scramble = lead !== '' && token.length >= 6 && this.scrambled(token) && free(first, start) && (f === 0 || (fallback[f - 1] as Piece).end <= first);
+      const scramble = lead !== '' && token.length >= 6 && this.scrambled(token) && free(first, start);
       if (!scramble) first = start;
-      const head = (): string => (scramble ? this.digitsLike(lead, false) : '');
+      const head = (): string => {
+        if (!scramble) return '';
+        const dec = decodeLink(lead);
+        const fake = this.digitsLike(dec.text, false);
+        let out = '';
+        for (let i = 0; i < fake.length; i++) out += (dec.end[i] as number) - (dec.start[i] as number) === 3 ? `%${fake.charCodeAt(i).toString(16).toUpperCase()}` : (fake[i] as string);
+        return out;
+      };
       // Letters or digits glued after the host (`quorvex.e%78amplebelen`) are scrambled with it, as 0.6.0 scrambled
       // the token they made.
       GLUED.lastIndex = end;
@@ -1010,6 +1034,18 @@ export class Surrogates {
     });
     for (const p of fallback) pieces.push(p);
     pieces.sort((a, b) => a.start - b.start);
+    // Letters or digits glued after an address's host (`ana@host.example3f9a`) are scrambled where 0.6.0 scrambled
+    // the token they made with the host's last label (six letters or digits or more, a digit among them).
+    pieces.forEach((p, i) => {
+      if (p.dom === undefined) return;
+      GLUED.lastIndex = p.end;
+      const glued = GLUED.exec(s)?.[0] ?? '';
+      const token = (/[A-Za-z0-9]*$/.exec(p.dom)?.[0] ?? '') + glued;
+      if (!glued || p.end + glued.length > ((pieces[i + 1] as Piece | undefined)?.start ?? s.length) || token.length < 6 || !this.scrambled(token)) return;
+      const rep = p.rep;
+      p.end += glued.length;
+      p.rep = () => rep() + this.digitsLike(glued, false);
+    });
     let out = '';
     let at = 0;
     for (const p of pieces) {

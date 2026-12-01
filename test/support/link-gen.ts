@@ -4,7 +4,10 @@
  * separators, held hosts, the separators `+ _ - %` between them, and chains
  * of addresses where one starts on another's host (`ana@cedar.example@...`),
  * and identifiers glued before or after a held host (`12345quorvex.example`,
- * `quorvex.exampleab12cd34`), from fixed sequences, so the same seed gives the same links. Every value is
+ * `quorvex.exampleab12cd34`), the host written plainly or with escapes
+ * (`quo%72vex.example`, `quorvex%2Eexample`), after a separator, glued to
+ * what comes before, or right after an address (`ana@host.example12345...`),
+ * from fixed sequences, so the same seed gives the same links. Every value is
  * invented and every host is under `.example`. `scripts/kept-by-060.ts`
  * rebuilds `kept-by-060.json` from them.
  */
@@ -67,10 +70,20 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
     const ids: string[] = [];
     if (next2(3) === 0) {
       const id = IDS[next2(IDS.length)] as string;
-      const held = ['quorvex.example', 'sns.quorvex.example'][next2(2)] as string;
+      const held = ['quorvex.example', 'sns.quorvex.example', 'quo%72vex.example', 'quorvex%2Eexample', 'quorv%65x.example'][next2(5)] as string;
       ids.push(id);
       hosts.push('quorvex');
-      path += ['/', '?q=', '%2F', '-'][next2(4)] + (next2(2) ? `${id}${held}` : `${held}${id}`);
+      // After a separator, glued to what comes before, or right after an address of its own.
+      const where = next2(3);
+      if (where === 0) path += ['/', '?q=', '%2F', '-'][next2(4)];
+      if (where === 2) {
+        const local = pick(NAMES);
+        const host = pick(HOSTS);
+        words.push(local);
+        hosts.push(host.split('.').at(-2) as string);
+        path += `/${local}@${host}`;
+      }
+      path += next2(2) ? `${id}${held}` : `${held}${id}`;
     }
     links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)], ids });
   }

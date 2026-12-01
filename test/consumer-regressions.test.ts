@@ -440,15 +440,21 @@ const FLOOR = 10;
 const timed = it.skipIf(Boolean(process.env.BLIND_SKIP_PERF));
 /**
  * Holds `run` to time linear in its size: `run(2 * n)` takes less than three times `run(n)`, or `FLOOR`, whichever is
- * more. Each is the least CPU time of five runs. A failure names the input and gives both times. `n` is chosen so the
- * smaller run takes well over `FLOOR` here. Time that grows with the square of the size comes to about four times the
- * smaller run, over the bound of three; time that grows faster is further over.
+ * more. Each is the least CPU time of five runs. A machine busy with other work (CI runs every test file at once on
+ * two CPUs) can push one measurement over, so when the first is over the bound both sizes are measured again, and the
+ * test fails only when that second measurement is over too. A failure names the input and gives all four times. `n`
+ * is chosen so the smaller run takes well over `FLOOR` here. Time that grows with the square of the size comes to
+ * about four times the smaller run, over the bound of three, in both measurements; time that grows faster is further
+ * over.
  */
 const expectLinear = (input: string, run: (n: number) => void, n: number): void => {
-  const small = cpuTime(() => run(n));
-  const large = cpuTime(() => run(2 * n));
-  if (process.env.BLIND_TIMING_LOG) console.log(`TIMING ${input}: ${small.toFixed(1)} ms / ${large.toFixed(1)} ms`);
-  expect(large, `${input}: size ${n} took ${small.toFixed(2)} ms, size ${2 * n} took ${large.toFixed(2)} ms`).toBeLessThan(Math.max(3 * small, FLOOR));
+  const measure = (): [number, number] => [cpuTime(() => run(n)), cpuTime(() => run(2 * n))];
+  const over = ([small, large]: [number, number]): boolean => large >= Math.max(3 * small, FLOOR);
+  const times = (t: [number, number]): string => `size ${n} took ${t[0].toFixed(2)} ms, size ${2 * n} took ${t[1].toFixed(2)} ms`;
+  const first = measure();
+  const second = over(first) ? measure() : first;
+  if (process.env.BLIND_TIMING_LOG) console.log(`TIMING ${input}: ${times(first)}${second === first ? '' : `; again ${times(second)}`}`);
+  expect(over(second), `${input}: ${times(first)}; measured again, ${times(second)}`).toBe(false);
 };
 
 describe('capitals company senders, round 3 (#80)', () => {
@@ -1705,6 +1711,8 @@ describe('round 13', () => {
     const whole = unblind(answer, meadow);
     expect(r.text).toBe(whole.text);
     expect(r.invented).toEqual(whole.invented);
+    // The label holds every such space back: nothing comes out before `end()`.
+    expect(r.before).toBe(0);
   });
 
   it('C22: an address that starts inside a stretch read as no address and ends more than one holdback later is the documented limit: the text is one-shot\'s, the stream can list it', () => {
@@ -1713,5 +1721,38 @@ describe('round 13', () => {
     const whole = unblind(answer, meadow);
     expect(r.text).toBe(whole.text);
     expect(whole.invented).toEqual([]);
+    // The stream lists the address one-shot does not, as 0.6.0 does.
+    expect(r.invented).toEqual([`harlow.org${'.x'.repeat(200)} [at] mailbox [dot] example`]);
+  });
+});
+
+const LINKS_R14: Array<{ title: string; text: string; id: string; now: string; decodes: boolean; was: string }> = [
+  { title: "an identifier between an address and a held host with an escaped letter", text: "https://invoice.example/i/ops@thirdhost.example12345quo%72vex.example", id: "12345", now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example88120oakridge-accounts.example", decodes: true, was: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example88120zfj%72vex.example" },
+  { title: "an identifier between an address and a held host with an escaped dot", text: "https://invoice.example/u/ana@host.example12345quorvex%2Eexample", id: "12345", now: "https://harbour-advisory.example/u/prescott@fernhill-consulting.example88120oakridge-accounts%2Eexample", decodes: true, was: "https://harbour-advisory.example/u/prescott@fernhill-consulting.example88120zfjlfty%7Pdjnvxqi" },
+  { title: "an identifier between an address and a held host with an escaped vowel", text: "https://invoice.example/u/ana@host.example12345quorv%65x.example", id: "12345", now: "https://harbour-advisory.example/u/prescott@fernhill-consulting.example88120oakridge-accounts.example", decodes: true, was: "https://harbour-advisory.example/u/prescott@fernhill-consulting.example88120zfjlf%65x.example" },
+  { title: "an identifier between an encoded address and a held host with an escaped dot", text: "https://invoice.example/u/ana%40quorvex.example12345quorvex%2Eexample", id: "12345", now: "https://harbour-advisory.example/u/prescott%40fernhill-consulting.example88120fernhill-consulting%2Eexample", decodes: true, was: "https://harbour-advisory.example/u/prescott%40fernhill-consulting.example88120zfjlfty%7Pdjnvxqi" },
+  { title: "letters after an escaped slash before a held host", text: "https://invoice.example/i/%2Fabcquorvex.example", id: "abc", now: "https://harbour-advisory.example/i/%2Fuvdfernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/%8Vdfbzfjlfty.example" },
+  { title: "digits after a bare percent sign before a held host", text: "https://invoice.example/i/100%12345quorvex.example", id: "12345", now: "https://harbour-advisory.example/i/100%88120fernhill-consulting.example", decodes: false, was: "https://harbour-advisory.example/i/100%88120zfjlfty.example" },
+  { title: "digits after an escaped percent sign before a held host", text: "https://invoice.example/i/x%2512345quorvex.example", id: "12345", now: "https://harbour-advisory.example/i/x%2588120fernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/x%8812092jlftytp.example" },
+  { title: "an escaped digit and digits after more digits before a held host", text: "https://invoice.example/i/1234%356quorvex.example", id: "356", now: "https://harbour-advisory.example/i/1234%388fernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/1234%881fbzfjlf.example" },
+  { title: "an identifier glued after the host of a second chained address", text: "https://invoice.example/i/an%61@host.example" + "ana@host.example3f9a", id: "3f9a", now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example@oakridge-accounts.example8v1f", decodes: true, was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example@host.dfbzfjl2t9t" },
+];
+
+describe('round 14', () => {
+  it.each(LINKS_R14)('C2: $title, never worse than 0.6.0', ({ text, id, now, decodes, was }) => {
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }] });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(true);
+    // 0.6.0 wrote `was`: the identifier is left only where 0.6.0 left it.
+    if (!was.includes(id)) expect(now).not.toContain(id);
+    // A bare `%` before digits (`100%12345`) becomes one before other digits, as 0.6.0 wrote it; every other link decodes.
+    let ok = true;
+    try {
+      decodeURIComponent(now);
+    } catch {
+      ok = false;
+    }
+    expect(ok).toBe(decodes);
+    roundTrips(r, [text]);
   });
 });

@@ -511,9 +511,11 @@ export interface Unblinder {
  * Unblind a streamed answer chunk by chunk. A value can arrive split across
  * chunks, so the tail of the stream is held back until it can no longer be
  * part of one. The pieces joined are exactly what `unblind` returns for the
- * whole answer, and `end()` reports the same `invented` list, with one limit:
+ * whole answer, and `end()` reports the same `invented` list, with two limits:
  * a written-out address with a space in it more than one holdback before its
- * end can be cut at that space before the rest has come, and then read apart.
+ * end can be cut at that space before the rest has come, and then read apart;
+ * and an address that starts inside a stretch read as no address and ends
+ * more than one holdback after a space in it can be listed (see below).
  * A piece ends at a space blind's detection keeps (never U+FEFF), never
  * inside a value, a label, an address that keeps a label or a stretch the
  * written-out address pattern reads, unless that stretch is no address, no
@@ -584,8 +586,12 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       // inside anything the written-out address pattern reads, as written or where blind reads text, so a piece reads
       // the addresses the whole answer does and an address that keeps a label (`ana [at] meadow-consulting [dot]
       // example`) is read with it. A stretch as written that is no address (`Mara At harlow.org`) holds a space back
-      // only where the text after the space would read a stretch before it ends (`Meadow-consulting At harlow.org.ana
-      // [at] mailbox [dot] example`): otherwise the piece after the space is read from its end, as the whole text is.
+      // only where another stretch could start after the space before the old one ends (`Meadow-consulting At
+      // harlow.org.ana [at] mailbox [dot] example`): otherwise the piece after the space is read from its end, as the
+      // whole text is. Where a host label is held, the reading where blind reads text marks every such stretch inside,
+      // so a label holds back every space of it. An address that starts inside the stretch and ends more than one
+      // holdback after the space can still be listed by the piece after it, where one-shot lists nothing (`invented`
+      // differs, as in 0.6.0).
       const inside = new Uint8Array(pending.length + 1);
       // For each place inside a stretch that is no address, that stretch (counted from 1), and for each such stretch
       // the last place inside it where another stretch could start, found once: a space at or after it may end a piece.
