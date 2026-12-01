@@ -385,9 +385,11 @@ describe('held hosts and secrets inside links (#81, round 2)', () => {
 
   timed('runs of many labels and links with very long hyphenated words take time linear in their length', () => {
     const time = (text: string): number => cpuTime(() => blind([text], { replaceWith: 'fake', known, seed: 'links' }));
-    expect(time(`https://cdn.payhost.example/${'a.'.repeat(16000)}other.example`)).toBeLessThan(3000);
+    const dots = time(`https://cdn.payhost.example/${'a.'.repeat(16000)}other.example`);
+    expect(dots, `a link of 16,000 \`a.\` labels: ${dots.toFixed(2)} ms`).toBeLessThan(3000);
     const word = Array.from({ length: 4000 }, () => 'abcd').join('-');
-    expect(time(Array.from({ length: 20 }, (_, i) => `https://h${i}.payhost.example/${word}`).join('\n'))).toBeLessThan(3000);
+    const words = time(Array.from({ length: 20 }, (_, i) => `https://h${i}.payhost.example/${word}`).join('\n'));
+    expect(words, `20 links with a word of 4,000 hyphenated parts: ${words.toFixed(2)} ms`).toBeLessThan(3000);
   });
 
   it('C2: a link the mapping already holds keeps its saved fake, and the leak check still fails closed on a host in it', () => {
@@ -436,6 +438,18 @@ const readable = (t: string): string => {
 const FLOOR = 10;
 /** The timing tests, skipped like the C41 tests where `BLIND_SKIP_PERF` is set. */
 const timed = it.skipIf(Boolean(process.env.BLIND_SKIP_PERF));
+/**
+ * Holds `run` to time linear in its size: `run(2 * n)` takes less than three times `run(n)`, or `FLOOR`, whichever is
+ * more. Each is the least CPU time of five runs. A failure names the input and gives both times. `n` is chosen so the
+ * smaller run takes well over `FLOOR` here, and time that grows with the square of the size would be several times
+ * over the bound.
+ */
+const expectLinear = (input: string, run: (n: number) => void, n: number): void => {
+  const small = cpuTime(() => run(n));
+  const large = cpuTime(() => run(2 * n));
+  if (process.env.BLIND_TIMING_LOG) console.log(`TIMING ${input}: ${small.toFixed(1)} ms / ${large.toFixed(1)} ms`);
+  expect(large, `${input}: size ${n} took ${small.toFixed(2)} ms, size ${2 * n} took ${large.toFixed(2)} ms`).toBeLessThan(Math.max(3 * small, FLOOR));
+};
 
 describe('capitals company senders, round 3 (#80)', () => {
   it('C21: a legal form listed as a person and written in capitals too is looked for in the next turn', () => {
@@ -504,22 +518,19 @@ describe('held hosts in links, round 3 (#81)', () => {
     const host = `${Array.from({ length: 300 }, (_, i) => `l${i}`).join('.')}.quorvex.example`;
     const first = blind([`From: <ops@${host}>`], { replaceWith: 'fake', known: [], seed: 'links' });
     const link = (n: number): string => `https://cdn.payhost.example/${'a.'.repeat(n)}${host}/${'b.'.repeat(n)}x`;
-    const small = cpuTime(() => later([link(2000)], first.mapping));
+    expectLinear('a link with a held host of 300 labels between runs of `a.` and `b.`', (n) => later([link(n)], first.mapping), 2000);
     const large = cpuTime(() => later([link(4000)], first.mapping));
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
-    expect(large).toBeLessThan(2000);
+    expect(large, `the same link, 4,000 of each: ${large.toFixed(2)} ms`).toBeLessThan(2000);
     const comp = (n: number): string => `https://cdn.payhost.example/${'a'.repeat(n)}.quorvex.example.pdf`;
-    const c1 = cpuTime(() => run(comp(16000)));
-    const c2 = cpuTime(() => run(comp(32000)));
-    expect(c2).toBeLessThan(Math.max(3 * c1, FLOOR));
+    expectLinear('a link with one long component before a held host', (n) => run(comp(n)), 48000);
     const claude = `See https://${'a.'.repeat(1000)}evil.example/${'b.'.repeat(2000)}x`;
-    expect(cpuTime(() => blind([claude], { replaceWith: 'fake', known: [], seed: 'links' }))).toBeLessThan(1000);
+    const long = cpuTime(() => blind([claude], { replaceWith: 'fake', known: [], seed: 'links' }));
+    expect(long, `a link of 1,000 \`a.\` labels in its host and 2,000 in its path: ${long.toFixed(2)} ms`).toBeLessThan(1000);
     const evil = blind(['From: <a@evil.example>'], { replaceWith: 'fake', known: [], seed: 'links' });
-    expect(cpuTime(() => later([`https://cdn.payhost.example/${'a.'.repeat(1000)}evil.example`], evil.mapping))).toBeLessThan(1000);
+    const held = cpuTime(() => later([`https://cdn.payhost.example/${'a.'.repeat(1000)}evil.example`], evil.mapping));
+    expect(held, `a link of 1,000 \`a.\` labels before a held host: ${held.toFixed(2)} ms`).toBeLessThan(1000);
     const at = (n: number): string => `https://cdn.payhost.example/${'ab.'.repeat(n)}@`;
-    const a1 = cpuTime(() => run(at(10000), []));
-    const a2 = cpuTime(() => run(at(20000), []));
-    expect(a2).toBeLessThan(Math.max(3 * a1, FLOOR));
+    expectLinear('a link of `ab.` runs ending in an at sign', (n) => run(at(n), []), 10000);
   });
 });
 
@@ -663,9 +674,7 @@ describe('links, round 4 (#81)', () => {
   timed('work stays linear in the number of held hosts a link repeats', () => {
     const first = blind(['From: <ops@quorvex.example>'], { replaceWith: 'fake', known: [], seed: 'links' });
     const link = (n: number): string => `https://t.payhost.example/${'quorvex.example/ops@haven.example/'.repeat(n)}`;
-    const small = cpuTime(() => later([link(5000)], first.mapping));
-    const large = cpuTime(() => later([link(10000)], first.mapping));
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    expectLinear('a link that repeats a held host and an address', (n) => later([link(n)], first.mapping), 250);
     const out = later([link(3)], first.mapping);
     expect(out.texts[0]).not.toMatch(/quorvex/);
     expect(out.leaks.ok).toBe(true);
@@ -734,12 +743,8 @@ describe('labels, round 4 (#37)', () => {
 
   timed('work on labels stays linear in the number of labels and links', () => {
     const answer = (n: number): string => `${label} a.b/c `.repeat(n);
-    const small = cpuTime(() => unblind(answer(20000), first.mapping));
-    const large = cpuTime(() => unblind(answer(40000), first.mapping));
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
-    const b1 = cpuTime(() => later([answer(5000)], first.mapping));
-    const b2 = cpuTime(() => later([answer(10000)], first.mapping));
-    expect(b2).toBeLessThan(Math.max(3 * b1, FLOOR));
+    expectLinear('unblind of an answer of labels and short links', (n) => unblind(answer(n), first.mapping), 5000);
+    expectLinear('blind of a text of labels and short links', (n) => later([answer(n)], first.mapping), 1500);
   });
 });
 
@@ -828,9 +833,7 @@ describe('round 5', () => {
 
   timed('a sender name with a long run of spaces is read in time linear in its length', () => {
     const name = (n: number): string => `From: NORVALE${' '.repeat(n)}KESTREL <billing@quorvex.example>`;
-    const small = cpuTime(() => blind([name(100000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
-    const large = cpuTime(() => blind([name(200000)], { replaceWith: 'fake', known: [], seed: 'r5' }));
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    expectLinear('a capitals sender name with a run of spaces', (n) => blind([name(n)], { replaceWith: 'fake', known: [], seed: 'r5' }), 100000);
   });
 
   it('C2/C21: spaces after the legal form inside the quotes stay outside the name, and the footer passes', () => {
@@ -1078,10 +1081,7 @@ describe('round 7', () => {
 
   timed('a long local part read back over an escape takes time linear in its length', () => {
     const link = (n: number): string => `https://app.payhost.example/r?q=${'a'.repeat(n)}%2Bana%40quorvex.example`;
-    const run = (n: number): number => cpuTime(() => blind([link(n)], { replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }], seed: 'r7' }));
-    const small = run(16000);
-    const large = run(32000);
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    expectLinear('a link with a long local part before an escaped plus', (n) => blind([link(n)], { replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }], seed: 'r7' }), 64000);
   });
 
   it.each([
@@ -1230,16 +1230,14 @@ describe('round 9', () => {
   });
 
   timed('a stream lets text out as it comes and takes time linear in the answer, whatever its runs of blanks', () => {
-    const shapes: Array<(n: number) => string> = [
-      (n) => `${F}the report${' '.repeat(n)}end.`,
-      (n) => `Thanks to ${'@handle '.repeat(n / 8)}for the help.`,
-      (n) => `Call ${'(fn '.repeat(n / 4)}x)))`,
+    const shapes: Array<[string, (n: number) => string]> = [
+      ['a run of blanks after a label', (n) => `${F}the report${' '.repeat(n)}end.`],
+      ['`@handle ` repeated', (n) => `Thanks to ${'@handle '.repeat(n / 8)}for the help.`],
+      ['`(fn ` repeated', (n) => `Call ${'(fn '.repeat(n / 4)}x)))`],
     ];
-    for (const shape of shapes) {
+    for (const [input, shape] of shapes) {
       for (const size of [1, 4, 64]) {
-        const small = cpuTime(() => streamed(shape(20000), size));
-        const large = cpuTime(() => streamed(shape(40000), size));
-        expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+        expectLinear(`${input}, in chunks of ${size}`, (n) => streamed(shape(n), size), size === 1 ? 60000 : size === 4 ? 100000 : 160000);
         const r = streamed(shape(40000), size);
         expect(r.text).toBe(unblind(shape(40000), meadow).text);
         // Nearly all of it came out before `end()`.
@@ -1249,16 +1247,14 @@ describe('round 9', () => {
   });
 
   timed('pushing blanks one at a time before an at sign takes time linear in their number', () => {
-    const run = (n: number): number => cpuTime(() => {
+    const run = (n: number): void => {
       const u = createUnblinder(meadow);
       u.push(`${F}meadow-consulting`);
       for (let i = 0; i < n; i++) u.push(' ');
       u.push('[at] mailbox.example.');
       u.end();
-    });
-    const small = run(4000);
-    const large = run(8000);
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    };
+    expectLinear('blanks pushed one at a time after a label, before `[at]`', run, 40000);
   });
 
   it('C22: a written-out address with a space more than one holdback before its end is the documented limit: the stream still lets text out before `end()`', () => {
@@ -1400,28 +1396,24 @@ describe('round 10', () => {
   });
 
   timed('a long word of at and dot pushed in small chunks takes time linear in its length', () => {
-    const run = (n: number): number => cpuTime(() => {
+    const run = (n: number): void => {
       const answer = `${F}x${'atdot'.repeat(n / 5)}! ${F}`;
       const u = createUnblinder(meadow);
       for (let i = 0; i < answer.length; i += 16) u.push(answer.slice(i, i + 16));
       u.end();
-    });
-    const small = run(12800);
-    const large = run(25600);
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    };
+    expectLinear('a word of `atdot` repeated, in chunks of 16', run, 256000);
   });
 
   timed('a host pushed one character at a time after a written-out at takes time linear in its length', () => {
-    const run = (n: number): number => cpuTime(() => {
+    const run = (n: number): void => {
       const u = createUnblinder(meadow);
       u.push(' meadow-consulting [at] ');
       for (let i = 0; i < n; i++) u.push('m');
       u.push('.example.');
       u.end();
-    });
-    const small = run(16000);
-    const large = run(32000);
-    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+    };
+    expectLinear('a host pushed a character at a time after `[at]`', run, 96000);
   });
 
   it.each([
@@ -1515,20 +1507,17 @@ describe('round 11', () => {
   });
 
   timed('a long word that keeps every held space from ending a piece, pushed a character at a time, takes time linear in its length', () => {
-    const shapes = [
-      (n: number) => `Meadow-consulting At mailbox.example.${'m'.repeat(n)} end.`,
-      (n: number) => `${F}4 March 2026:${base64(n)} end. `,
-      (n: number) => `${F}ana [at] westerly-works [dot] example/4 March 2026:${base64(n)} end. `,
+    const shapes: Array<[string, (n: number) => string]> = [
+      ['a word glued after a stretch read as no address', (n) => `Meadow-consulting At mailbox.example.${'m'.repeat(n)} end.`],
+      ['a long word glued after a date', (n) => `${F}4 March 2026:${base64(n)} end. `],
+      ['the same after a written-out address', (n) => `${F}ana [at] westerly-works [dot] example/4 March 2026:${base64(n)} end. `],
     ];
-    for (const shape of shapes) {
-      const run = (n: number): number => cpuTime(() => {
+    for (const [input, shape] of shapes) {
+      expectLinear(`${input}, a character at a time`, (n) => {
         const u = createUnblinder(meadow);
         for (const ch of shape(n)) u.push(ch);
         u.end();
-      });
-      const small = run(8000);
-      const large = run(16000);
-      expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+      }, 80000);
     }
   });
 
@@ -1577,5 +1566,74 @@ describe('round 11', () => {
     expect(r.texts[0]?.toLowerCase()).not.toContain('norvale');
     expect(r.leaks.ok).toBe(true);
     roundTrips(r, [text]);
+  });
+});
+
+describe('round 12', () => {
+  const meadow: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+  const text = 'Write to ops@cedar.example and team@birch.example about https://files.alder.example/x today.';
+  /** `answer` pushed a character at a time: what came out before `end()`, and all of it. */
+  const byChar = (answer: string): { before: number; text: string; invented: string[] } => {
+    const u = createUnblinder(meadow);
+    let out = '';
+    for (const ch of answer) out += u.push(ch);
+    const end = u.end();
+    return { before: out.length, text: out + end.text, invented: end.invented };
+  };
+  const shapes: Array<[string, (n: number) => string, number]> = [
+    ['a stretch read as no address, repeated with no space between', (n) => 'Mara At harlow.org;'.repeat(Math.ceil(n / 19)).slice(0, n), 38000],
+    ['a date chained by hyphens', (n) => '4 March 2026-'.repeat(Math.ceil(n / 13)).slice(0, n), 24000],
+    ['a written-out address chained by slashes', (n) => 'a at b dot com/'.repeat(Math.ceil(n / 15)).slice(0, n), 40000],
+  ];
+
+  it.each(shapes)('C22: text whose every space lies inside a stretch or a value, pushed a character at a time, streams as one-shot: %s', (_input, shape) => {
+    const answer = shape(6000);
+    const whole = unblind(answer, meadow);
+    const r = byChar(answer);
+    expect(r.text).toBe(whole.text);
+    expect(r.invented).toEqual(whole.invented);
+  });
+
+  it('C22: a space inside a stretch read as no address ends a piece where the text after it reads no stretch before the old one ends, so the text comes out as it comes', () => {
+    const answer = 'Mara At harlow.org;'.repeat(400);
+    const r = byChar(answer);
+    // Round 11 let nothing out before `end()`.
+    expect(r.before).toBeGreaterThan(answer.length - 600);
+  });
+
+  timed('text whose every space lies inside a stretch or a value, pushed a character at a time, takes time linear in its length', () => {
+    for (const [input, shape, n] of shapes) expectLinear(`${input}, a character at a time`, (size) => byChar(shape(size)), n);
+  });
+
+  it.each([
+    ['Kestrel GmbH', 'kestrel'],
+    ['Studio Ltd', 'studio'],
+    ['Norvale Ltd', 'norvale'],
+    ['Norvale S.L.', 'norvale'],
+    ['Norvale, Inc.', 'norvale'],
+    ['Norvale-Group', 'norvale-group'],
+  ])('C2: a known company %s bars its name without the legal form, and its words joined, from host labels, over 300 seeds', (value, word) => {
+    for (let i = 0; i < 300; i++) {
+      const r = blind([text], { seed: `d7-${i}`, replaceWith: 'fake', known: [{ kind: 'org', value }] });
+      expect(r.texts[0]?.toLowerCase()).not.toContain(word);
+      expect(r.leaks.ok).toBe(true);
+    }
+  });
+
+  it('C2: a known person written with a combining mark inside a word bars that word from host labels', () => {
+    const r = blind([text], { seed: 'd7-1', replaceWith: 'fake', known: [{ kind: 'person', value: 'Mara Nor\u0338vale' }] });
+    // Round 11 drew `norvale-supply.example` here and the leak check withheld the text.
+    expect(r.texts[0]?.toLowerCase()).not.toContain('norvale');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
+  it('C60: a host label a caller\'s mapping supplies that blind would never draw is not given back alone, as in 0.6.0', () => {
+    const supplied: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'well-known.example' }] };
+    expect(unblind('This is a well-known issue.', supplied)).toEqual({ text: 'This is a well-known issue.', invented: [], collisions: [] });
+    // A label blind draws still comes back, in either language's order.
+    expect(unblind('Use your meadow-consulting address.', meadow).text).toBe('Use your northwind address.');
+    const spanish: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'asesoria-norte.example' }] };
+    expect(unblind('Use your asesoria-norte address.', spanish).text).toBe('Use your northwind address.');
   });
 });

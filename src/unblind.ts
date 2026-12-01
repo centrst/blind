@@ -1,8 +1,8 @@
 import { detectAmounts, formatNumber, parseNumber, type AmountOcc } from './amounts.js';
 import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
-import { emailHost, emailSpans, linkRanges, resolveSpans, urlHost, writtenStretches } from './detect.js';
+import { emailHost, emailSpans, linkRanges, NO_ADDRESS, resolveSpans, urlHost, writtenFrom, writtenStretches } from './detect.js';
 import { detectionText, foldLookalikes, INVISIBLE } from './fold.js';
-import { AT_SRC, ORDINARY_LABELS } from './names.js';
+import { AT_SRC, FAKES, ORDINARY_LABELS } from './names.js';
 import { PLACEHOLDER_RE } from './replace.js';
 import { esc, fakeFinder, FLEX_MIN, flexFinder, flexKey, flexRestore, literalFinder } from './match.js';
 import { PairLog } from './pairlog.js';
@@ -122,6 +122,15 @@ function prepare(mapping: Mapping): Prepared {
 
 /** A label of a substitute host blind draws: two or more words of letters joined by hyphens (`north-consulting`). */
 const DRAWN_LABEL = /^\p{L}{2,}(?:-\p{L}{2,})+$/u;
+/**
+ * Every host label blind draws itself (see `genDomain`): a name and a noun from
+ * one language's lists, in that language's order. A label a caller's mapping
+ * supplies (`well-known.example`) may be an ordinary word, so it is never given
+ * back alone.
+ */
+const BLIND_LABELS = new Set(
+  Object.entries(FAKES).flatMap(([lang, l]) => l.domainNames.flatMap((name) => l.domainNouns.map((noun) => (lang === 'es' ? `${noun}-${name}` : `${name}-${noun}`)))),
+);
 const titleWords = (label: string): string => label.split('-').map(title).join('-');
 const sentence = (label: string): string => title(label.slice(0, 1)) + label.slice(1);
 /** The label of the registrable part of `host`: `northwind` of `mail.northwind.co.uk`. */
@@ -150,7 +159,7 @@ function drawnLabels(pairs: readonly Pair[]): Map<string, { real: string | null;
     if (p.kind !== 'domain') return;
     const fake = labelOf(p.fake);
     const real = labelOf(p.real);
-    if (!DRAWN_LABEL.test(fake) || ORDINARY_LABELS.has(fake) || otherFakes.has(fake) || !real || real === fake) return;
+    if (!DRAWN_LABEL.test(fake) || !BLIND_LABELS.has(fake) || ORDINARY_LABELS.has(fake) || otherFakes.has(fake) || !real || real === fake) return;
     const had = labels.get(fake);
     const ambiguous = reals.has(fake) || reals.has(fake.replaceAll('-', ' ')) || realLabels.has(fake);
     if (had === undefined) labels.set(fake, { real: ambiguous ? null : real, index });
@@ -507,8 +516,10 @@ export interface Unblinder {
  * end can be cut at that space before the rest has come, and then read apart.
  * A piece ends at a space blind's detection keeps (never U+FEFF), never
  * inside a value, a label, an address that keeps a label or a stretch the
- * written-out address pattern reads. The held text is read again only when a
- * space has come within reach that the last look did not have.
+ * written-out address pattern reads, unless that stretch is no address and
+ * the text after the space reads no stretch before it ends. The held text is
+ * read again only when a space has come within reach that the last look did
+ * not have, and after a look that found none free, only once it has doubled.
  *
  * A push looks for values once the stream holds a few holdbacks of text, in
  * the held-back tail and what came after it, and the piece it lets out is
@@ -533,10 +544,13 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
   const ignored: string[] = [];
   // Where a piece may end: a space blind's detection keeps (not U+FEFF, which it takes out, so the words around it are
   // one word to it). The places in the held text after its first character, in order; how many of them a piece may
-  // end at now (at most one holdback before the end); and how many it could when a look last found none free.
+  // end at now (at most one holdback before the end); how many it could when a look last found none free; and how
+  // long the held text must be before the next look, twice what it was then, so text that keeps every space from
+  // ending a piece (`4 March 2026-4 March 2026-...`) is read a bounded number of times over.
   let spaces: number[] = [];
   let reach = 0;
   let tried = 0;
+  let retryAt = 0;
   return {
     push: (chunk) => guard('unblind', 'rewriting a chunk', () => {
       if (done) throw new BlindError('stream-closed', 'unblind: push after end');
@@ -554,26 +568,36 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       // a word glued after a value that holds every space before it), wait without reading the held text again, so a
       // word that only grows costs time linear in its length.
       while (reach < spaces.length && (spaces[reach] as number) <= last) reach++;
-      if (reach === tried) return '';
+      if (reach === tried || pending.length < retryAt) return '';
       const found = prep.findLabels(pending);
       const guards = found.length ? addressSpans(pending) : [];
       // What the written-out address pattern reads as written comes from the same reading as the addresses.
       const stretches: Span[] = [];
       const spans = candidates(pending, prep, found, guards, stretches);
-      // Nor does a label found there, one the candidates dropped included, so a piece reads the labels the whole answer
-      // does, nor anything the written-out address pattern reads, an address or not, as written or where blind reads
-      // text, so a piece reads the addresses the whole answer does (see `writtenStretches`) and an address that keeps a
-      // label (`ana [at] meadow-consulting [dot] example`) is read with it. An address with no space in it is never cut.
       if (found.length) for (const s of addressSpans(pending, writtenStretches)) stretches.push(s);
-      const kept = [...found.map(([outerStart, outerEnd]) => ({ outerStart, outerEnd })), ...stretches.map((g) => ({ outerStart: g.start, outerEnd: g.end }))];
-      // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross.
+      // The places no piece may end at, marked once so each space is looked up: inside a value or its surroundings; inside
+      // a label found there, one the candidates dropped included, so a piece reads the labels the whole answer does; and
+      // inside anything the written-out address pattern reads, as written or where blind reads text, so a piece reads
+      // the addresses the whole answer does and an address that keeps a label (`ana [at] meadow-consulting [dot]
+      // example`) is read with it. A stretch as written that is no address (`Mara At harlow.org`) holds a space back
+      // only where the text after the space would read a stretch before it ends (`Meadow-consulting At harlow.org.ana
+      // [at] mailbox [dot] example`): otherwise the piece after the space is read from its end, as the whole text is.
+      const inside = new Uint8Array(pending.length + 1);
+      const looseEnd = new Uint32Array(pending.length + 1);
+      for (const s of spans) if (s.outerEnd > s.outerStart + 1) inside.fill(1, s.outerStart + 1, s.outerEnd);
+      for (const [a, b] of found) if (b > a + 1) inside.fill(1, a + 1, b);
+      for (const s of stretches) if (s.end > s.start + 1) (s.meta === NO_ADDRESS ? looseEnd.fill(s.end, s.start + 1, s.end) : inside.fill(1, s.start + 1, s.end));
+      // The last place before the held-back tail where a piece may end.
       let k = reach - 1;
       for (; k >= 0; k--) {
         const c = spaces[k] as number;
-        if (!spans.some((s) => s.outerStart < c && c < s.outerEnd) && !kept.some((s) => s.outerStart < c && c < s.outerEnd)) break;
+        if (inside[c]) continue;
+        const end = looseEnd[c] as number;
+        if (!end || writtenFrom(pending, c + 1) >= end) break;
       }
       if (k < 0) {
         tried = reach;
+        retryAt = 2 * pending.length;
         return '';
       }
       const c = spaces[k] as number;
@@ -582,6 +606,7 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       spaces = spaces.slice(k + 1).map((i) => i - c);
       reach = 0;
       tried = 0;
+      retryAt = 0;
       return piece;
     }),
     end: () => guard('unblind', 'rewriting the last chunk', () => {

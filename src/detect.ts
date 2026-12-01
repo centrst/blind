@@ -140,14 +140,32 @@ export function emailSpans(text: string, stretches?: Span[]): Span[] {
   for (const m of text.matchAll(WRITTEN_EMAIL)) {
     const span: Span = { start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email };
     // Every stretch the written-out pattern reads, an address or not, when asked for (see `writtenStretches`).
-    stretches?.push(span);
-    if (writtenMailbox(m)) out.push(span);
+    if (writtenMailbox(m)) {
+      out.push(span);
+      stretches?.push(span);
+    } else stretches?.push({ ...span, meta: NO_ADDRESS });
   }
   return out;
 }
 
 /** The written-out address pattern without match indices, for `writtenStretches`. */
 const WRITTEN_STRETCH = new RegExp(WRITTEN_EMAIL.source, 'giu');
+/** The `meta` of a stretch `emailSpans` hands back that is no address (`Mara At harlow.org`). */
+export const NO_ADDRESS = 'no-address';
+
+/**
+ * Where the first stretch the written-out address pattern reads in `text`
+ * from `from` on starts, or `Infinity`. A stream may end a piece at a space
+ * inside a stretch that is no address when the text after that space reads
+ * no stretch before the old one ends: then it is read from there as the
+ * whole text is.
+ */
+export function writtenFrom(text: string, from: number): number {
+  WRITTEN_STRETCH.lastIndex = from;
+  const m = WRITTEN_STRETCH.exec(text);
+  WRITTEN_STRETCH.lastIndex = 0;
+  return m ? m.index : Infinity;
+}
 
 /**
  * Every stretch the written-out address pattern reads in `text`, an address

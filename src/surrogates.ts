@@ -166,8 +166,10 @@ export interface SurrogateOptions {
   avoid: Set<string>;
   /**
    * Lowercase words the leak check would find inside a fake host: every word
-   * of a person, and a one-word value of any kind, of this call or `known`,
-   * the carried mapping's among them. No word of a host label drawn is one.
+   * of a person, a one-word value of any kind (a company's name without its
+   * legal form too), and the words of any value joined by hyphens, of this
+   * call or `known`, the carried mapping's among them. No word of a host label
+   * drawn is one, nor the label itself.
    * (Names and local-part words already avoid every input and `known` word:
    * see `avoid`.)
    */
@@ -622,7 +624,7 @@ export class Surrogates {
       const d = `${label}.example`;
       // With a non-breaking hyphen (U+2011) the label is the same word to unblind.
       // No word of the label is a word of a real value: the leak check would find that value inside the fake.
-      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.labelInInput(label) && !this.realWord(noun) && !this.realWord(name)) return this.take(d);
+      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.labelInInput(label) && !this.realWord(noun) && !this.realWord(name) && !this.realWord(label)) return this.take(d);
     }
     return this.take(`${this.syllables().toLowerCase()}-${this.used.size}.example`);
   }
