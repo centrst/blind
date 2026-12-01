@@ -291,7 +291,18 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   // for even where blind would keep a role mailbox at a public provider as it stands: one written inside a link gets
   // a fake there.
   const heldEmails = new Set(known.filter((k) => k.kind === 'email').map((k) => canonicalEmail(k.value.trim()).toLowerCase()));
-  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call, heldHosts, heldEmails });
+  // The words of every real person and company this call finds and of every `known` value, the carried mapping's
+  // among them: no fake host label is made of one (`norvale-group.example` while `Mara Norvale` is real), or the leak
+  // check would find that value inside the fake and withhold every text that writes it.
+  const realWords = new Set<string>();
+  const addWords = (value: string): void => {
+    for (const m of value.matchAll(/\p{L}+/gu)) realWords.add(asciiLower(m[0]));
+  };
+  for (const k of known) addWords(k.value);
+  spansByText.forEach((spans, ti) => {
+    for (const s of spans) if (s.kind === 'person' || s.kind === 'org') addWords((folded[ti] as string).slice(s.start, s.end));
+  });
+  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call, heldHosts, heldEmails, realWords });
   // Placeholders already written in this call's texts or an earlier turn's keep their numbers to themselves.
   const literals = mode === 'placeholder' ? [...new Set([...(prev?.literals ?? []), ...placeholderLiterals([...texts, ...folded])])] : [];
   const placeholders = new Placeholders(mode === 'placeholder' ? (prev?.pairs ?? []) : [], literals);

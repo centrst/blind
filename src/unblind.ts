@@ -1,6 +1,6 @@
 import { detectAmounts, formatNumber, parseNumber, type AmountOcc } from './amounts.js';
 import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
-import { emailHost, emailSpans, linkRanges, resolveSpans, urlHost } from './detect.js';
+import { emailHost, emailSpans, linkRanges, resolveSpans, urlHost, writtenStretches } from './detect.js';
 import { detectionText, foldLookalikes } from './fold.js';
 import { AT_SRC, ORDINARY_LABELS } from './names.js';
 import { PLACEHOLDER_RE } from './replace.js';
@@ -44,8 +44,6 @@ interface Prepared {
   collisions: Collision[];
   /** Longest stretch a stream holds back, so no value is cut in two. */
   holdback: number;
-  /** The end of a text that may still grow into a written-out address: see `partialAddress`. */
-  partialAddress: RegExp;
 }
 
 /**
@@ -119,7 +117,7 @@ function prepare(mapping: Mapping): Prepared {
   const longestFlex = 3 * [...flexReal.keys()].reduce((n, k) => Math.max(n, k.length), 0);
   const keep = new Set(mapping.keep ?? []);
   const holdback = Math.max(longest, longestFlex, 80) + 8;
-  return { mapping: { factor, dayShift, dateOrder, refYear }, mode, keptAmounts: keep.has('amount'), keptDates: keep.has('date'), log, findPairs, findLabels, findFlex, flexReal, fakeWords, amountExact, amountByValue, dateExact, dateAnyCase, collisions: collisions(mapping), holdback, partialAddress: partialAddress() };
+  return { mapping: { factor, dayShift, dateOrder, refYear }, mode, keptAmounts: keep.has('amount'), keptDates: keep.has('date'), log, findPairs, findLabels, findFlex, flexReal, fakeWords, amountExact, amountByValue, dateExact, dateAnyCase, collisions: collisions(mapping), holdback };
 }
 
 /** A label of a substitute host blind draws: two or more words of letters joined by hyphens (`north-consulting`). */
@@ -181,7 +179,8 @@ function drawnLabels(pairs: readonly Pair[]): Map<string, { real: string | null;
  * as a label, stays and is listed, since the reply may mean that value. A
  * label is a word of its own between spaces, punctuation and Markdown marks
  * (`_north-consulting_`), never inside a longer word, an address, a host or
- * a link blind reads (see `linkRanges`). The first pair with a label decides it, as for every other fake.
+ * a link blind reads (see `linkRanges`), its surroundings read as blind reads
+ * text, so a hidden character or a full-width dot does not set it apart. The first pair with a label decides it, as for every other fake.
  * Placeholders have no labels.
  */
 function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
@@ -198,26 +197,49 @@ function domainLabels(pairs: readonly Pair[]): (text: string) => LabelHit[] {
   // Never beside an at sign, written or encoded once or more (`meadow-consulting%40mailbox.example`, `%2540`):
   // that is an address. A label inside any address `emailSpans` reads is dropped in `candidates`.
   const at = String.raw`(?:${AT_SRC}|%(?:25)+40)`;
-  const re = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?<!${at})(?:${alts.join('|')})(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}]|${at})`, 'gu');
+  const before = String.raw`(?<![\p{L}\p{N}\p{M}.@/\-\u2011])(?<!${at})`;
+  const after = String.raw`(?![\p{L}\p{N}\p{M}@/\-\u2011]|\.[\p{L}\p{N}]|${at})`;
+  const re = new RegExp(String.raw`${before}(?:${alts.join('|')})${after}`, 'gu');
+  // The same surroundings, read where blind reads text (see `inLink` below).
+  const readBefore = new RegExp(before, 'uy');
+  const readAfter = new RegExp(after, 'uy');
   return (text) => {
-    // How many characters links cover before each place, worked out on the first match, so each match costs the same.
-    let covered: Uint32Array | undefined;
-    const inLink = (start: number, end: number): boolean => {
-      if (!covered) {
-        covered = new Uint32Array(text.length + 1);
-        // Read as blind reads text: look-alikes folded (a full-width dot is a dot) and hidden characters taken out,
-        // each range mapped back to `text`.
-        const read = detectionText(foldLookalikes(text));
-        for (const [a, b] of linkRanges(read.text)) covered.fill(1, (read.start?.[a] ?? a) + 1, (read.end?.[b - 1] ?? b) + 1);
-        for (let i = 1; i <= text.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
-      }
-      return covered[end] !== covered[start];
+    // The text as blind reads it, with each place of `text` mapped to its place there, and how many characters links
+    // cover before each place: worked out on the first match, so each match costs the same.
+    let read: { text: string; place: Uint32Array; covered: Uint32Array } | undefined;
+    const readOf = (): { text: string; place: Uint32Array; covered: Uint32Array } => {
+      if (read) return read;
+      // Look-alikes folded (a full-width dot is a dot) and hidden characters taken out, each range mapped back to `text`.
+      const r = detectionText(foldLookalikes(text));
+      const place = new Uint32Array(text.length + 1);
+      if (r.start) {
+        // The first unit read at or after each place.
+        let i = 0;
+        r.start.forEach((from, j) => {
+          for (; i <= from; i++) place[i] = j;
+        });
+        for (; i <= text.length; i++) place[i] = r.text.length;
+      } else for (let i = 0; i <= text.length; i++) place[i] = i;
+      const covered = new Uint32Array(text.length + 1);
+      for (const [a, b] of linkRanges(r.text)) covered.fill(1, (r.start?.[a] ?? a) + 1, (r.end?.[b - 1] ?? b) + 1);
+      for (let i = 1; i <= text.length; i++) covered[i] = (covered[i] as number) + (covered[i - 1] as number);
+      read = { text: r.text, place, covered };
+      return read;
+    };
+    const inLink = (start: number, end: number): boolean => readOf().covered[end] !== readOf().covered[start];
+    // A label is a word of its own where blind reads the text too: not after a full-width dot or glued to a word by a
+    // hidden character (`web<U+FF0E>meadow-consulting`, `pre<U+200B>meadow-consulting`).
+    const alone = (start: number, end: number): boolean => {
+      const r = readOf();
+      readBefore.lastIndex = r.place[start] as number;
+      readAfter.lastIndex = r.place[end] as number;
+      return readBefore.test(r.text) && readAfter.test(r.text);
     };
     const out: LabelHit[] = [];
     for (const m of text.matchAll(re)) {
       const start = m.index;
       const end = start + m[0].length;
-      if (inLink(start, end)) continue;
+      if (inLink(start, end) || !alone(start, end)) continue;
       const { fake, form } = forms.get(m[0].replaceAll('\u2011', '-')) as { fake: string; form: ((l: string) => string) | null };
       const { real, index } = labels.get(fake) as { real: string | null; index: number };
       const hyphen = m[0].includes('\u2011') ? '\u2011' : '-';
@@ -262,71 +284,15 @@ export function labelCollisions(outputs: readonly string[], hosts: Iterable<stri
  * folded, so a full-width at sign is one, and hidden characters taken out),
  * each mapped back to `text`.
  */
-function addressSpans(text: string): Span[] {
+function addressSpans(text: string, spans: (text: string) => Span[] = emailSpans): Span[] {
   const read = detectionText(foldLookalikes(text));
-  if (!read.start || !read.end) return emailSpans(read.text);
+  if (!read.start || !read.end) return spans(read.text);
   const { start, end } = read;
-  return emailSpans(read.text).map((s) => ({ ...s, start: start[s.start] as number, end: end[s.end - 1] as number }));
-}
-
-/** A blank of a written-out address (`x [at] mailbox [dot] example`): a space, a tab, or a hidden character blind drops. */
-const BLANK = String.raw`[ \t\u200b-\u200d\u2060\ufeff]`;
-const IS_BLANK = new RegExp(`^${BLANK}$`, 'u');
-const IS_LOCAL = /^[A-Za-z0-9._%+-]$/;
-/** Non-blank stretches a written-out address holds at most: local part, at sign, host word, dot, ending. */
-const ADDRESS_TOKENS = 6;
-
-/**
- * A pattern for the end of a text that may still grow into a written-out
- * address, blind's grammar (`detect.ts`) cut short anywhere: a local part,
- * then blanks before each of the at sign (`@`, `at`, `arroba`, `[at]`, `(at)`
- * or the start of one), the host word, the dot (`.`, `dot`, `punto`, `[dot]`
- * or the start of one) and the ending. Read sticky, from the start of a local
- * part, on the text's look-alike fold, so a full-width `[at]` counts. `addressTail` only
- * gives it text whose blank runs are at most one holdback long.
- */
-function partialAddress(): RegExp {
-  const b = `${BLANK}*`;
-  const join = String.raw`(?:at|arroba|@|[\[(]at[\])])`;
-  const joinStart = String.raw`(?:a|ar|arr|arro|arrob|[\[(]|[\[(]a|[\[(]at)`;
-  const dot = String.raw`(?:dot|punto|\.|\[(?:dot|\.)\])`;
-  const dotStart = String.raw`(?:d|do|p|pu|pun|punt|\[|\[d|\[do|\[dot|\[\.)`;
-  // After each run of blanks the next part may not have come yet.
-  return new RegExp(String.raw`[A-Za-z0-9._%+-]+(?:${b}(?:${join}(?:${b}(?:[A-Za-z0-9-]+(?:${b}(?:${dot}(?:${b}[A-Za-z]*)?|${dotStart})?)?)?)?|${joinStart})?)?$`, 'iuy');
-}
-
-/**
- * Where a written-out address may be starting at the end of `text` that more
- * text could complete (`meadow-consulting [at] mailbox`), or `text.length`
- * when none can. Only the last few stretches are read, each blank run up to
- * `bound` long: a longer run ends the search. So each call reads a bounded
- * tail, however long a held run grows.
- */
-function addressTail(text: string, bound: number, pattern: RegExp): number {
-  // Back over at most ADDRESS_TOKENS non-blank stretches, none beyond a blank run longer than `bound`.
-  let from = text.length;
-  for (let tokens = 0; tokens < ADDRESS_TOKENS && from > 0;) {
-    let blanks = 0;
-    while (from > 0 && IS_BLANK.test(text[from - 1] as string)) {
-      from--;
-      if (++blanks > bound) return text.length;
-    }
-    if (from === 0 || /\s/.test(text[from - 1] as string)) break;
-    while (from > 0 && !/\s/.test(text[from - 1] as string) && !IS_BLANK.test(text[from - 1] as string)) from--;
-    tokens++;
-  }
-  const region = foldLookalikes(text.slice(from));
-  // The earliest local part that the rest of the text could still make an address.
-  for (let i = 0; i < region.length; i++) {
-    if (!IS_LOCAL.test(region[i] as string) || (i > 0 && IS_LOCAL.test(region[i - 1] as string))) continue;
-    pattern.lastIndex = i;
-    if (pattern.test(region)) return from + i;
-  }
-  return text.length;
+  return spans(read.text).map((s) => ({ ...s, start: start[s.start] as number, end: end[s.end - 1] as number }));
 }
 
 /** Every span unblind might rewrite in `text`, before overlaps are resolved. */
-function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findLabels(text)): Candidate[] {
+function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findLabels(text), guards: Span[] = found.length ? addressSpans(text) : []): Candidate[] {
   const out: Candidate[] = [];
   const at = (start: number, end: number, outerStart = start, outerEnd = end): Pick<Candidate, 'start' | 'end' | 'outerStart' | 'outerEnd'> => ({ start, end, outerStart, outerEnd });
   for (const [start, end] of prep.findPairs(text)) {
@@ -341,7 +307,6 @@ function candidates(text: string, prep: Prepared, found: LabelHit[] = prep.findL
   // sign, a hidden character in the host), is part of it and stays. That guard reads the text as blind does, and
   // only where a label is found. What is listed in `invented` below is read one way everywhere: as written, as
   // 0.6.0 read it, whatever else the answer holds.
-  const guards = found.length ? addressSpans(text) : [];
   const inAddress = new Uint32Array(text.length + 1);
   if (guards.length) {
     for (const a of guards) inAddress.fill(1, a.start + 1, a.end + 1);
@@ -534,7 +499,11 @@ export interface Unblinder {
  * Unblind a streamed answer chunk by chunk. A value can arrive split across
  * chunks, so the tail of the stream is held back until it can no longer be
  * part of one. The pieces joined are exactly what `unblind` returns for the
- * whole answer, and `end()` reports the same `invented` list.
+ * whole answer, and `end()` reports the same `invented` list, with one limit:
+ * a written-out address with a space in it more than one holdback before its
+ * end can be cut at that space before the rest has come, and then read apart.
+ * A piece ends at a space, never inside a value, a label, an address that
+ * keeps a label or a stretch the written-out address pattern reads.
  *
  * A push looks for values once the stream holds a few holdbacks of text, in
  * the held-back tail and what came after it, and the piece it lets out is
@@ -554,33 +523,49 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
   let total = 0;
   let done = false;
   const ignored: string[] = [];
+  // The first space in the held text after its first character, the earliest place a piece may end (-1: none yet).
+  let firstSpace = -1;
+  const spaceIn = (text: string, from: number): number => {
+    for (let i = from; i < text.length; i++) if (/\s/.test(text[i] as string)) return i;
+    return -1;
+  };
   return {
     push: (chunk) => guard('unblind', 'rewriting a chunk', () => {
       if (done) throw new BlindError('stream-closed', 'unblind: push after end');
       checkText(chunk);
       checkSize(total + chunk.length, limit);
       total += chunk.length;
+      if (firstSpace < 0) {
+        const i = spaceIn(chunk, pending.length ? 0 : 1);
+        if (i >= 0) firstSpace = pending.length + i;
+      }
       pending += chunk;
       all.push(chunk);
       // A cut reads the held-back tail again, so it waits until the stream holds a few tails' worth.
       if (pending.length < CUT_AFTER * prep.holdback) return '';
       const last = pending.length - prep.holdback;
+      // A piece ends at a space. While the text has none to end at (one long word), wait without reading it again, so
+      // a word that only grows costs time linear in its length.
+      if (firstSpace < 0 || firstSpace > last) return '';
       const found = prep.findLabels(pending);
-      const spans = candidates(pending, prep, found);
-      // Nor does a label found there, one the candidates dropped included, so a piece reads the labels the whole answer does.
-      const labels = found.map(([outerStart, outerEnd]) => ({ outerStart, outerEnd }));
-      // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross,
-      // and before a written-out address the text may still complete (`meadow-consulting [at] mailbox`, each run of
-      // blanks in it at most one holdback long). Only that bounded tail is held and read again, so a run of blanks
-      // that only grows past the bound is let out like any other text.
-      let c = Math.min(last, addressTail(pending, prep.holdback, prep.partialAddress) - 1);
+      const guards = found.length ? addressSpans(pending) : [];
+      const spans = candidates(pending, prep, found, guards);
+      // Nor does a label found there, one the candidates dropped included, so a piece reads the labels the whole answer
+      // does, nor anything the written-out address pattern reads, an address or not, as written or where blind reads
+      // text, so a piece reads the addresses the whole answer does (see `writtenStretches`) and an address that keeps a
+      // label (`ana [at] meadow-consulting [dot] example`) is read with it. An address with no space in it is never cut.
+      const stretches = [...writtenStretches(pending), ...(found.length ? addressSpans(pending, writtenStretches) : [])];
+      const kept = [...found.map(([outerStart, outerEnd]) => ({ outerStart, outerEnd })), ...stretches.map((g) => ({ outerStart: g.start, outerEnd: g.end }))];
+      // The last place before the held-back tail where a piece may end: a space no value or its surroundings cross.
+      let c = last;
       for (; c > 0; c--) {
         if (!/\s/.test(pending[c] as string)) continue;
-        if (!spans.some((s) => s.outerStart < c && c < s.outerEnd) && !labels.some((s) => s.outerStart < c && c < s.outerEnd)) break;
+        if (!spans.some((s) => s.outerStart < c && c < s.outerEnd) && !kept.some((s) => s.outerStart < c && c < s.outerEnd)) break;
       }
       if (c === 0) return '';
       const piece = rewrite(pending, prep, ignored, spans.filter((s) => s.outerEnd <= c), c);
       pending = pending.slice(c);
+      firstSpace = spaceIn(pending, 1);
       return piece;
     }),
     end: () => guard('unblind', 'rewriting the last chunk', () => {

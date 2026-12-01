@@ -1229,22 +1229,6 @@ describe('round 9', () => {
     roundTrips(r, [text]);
   });
 
-  it.each([
-    ['blanks after the label', `${F}meadow-consulting${' '.repeat(60)}[at] mailbox.example.`],
-    ['blanks around every part', `${F}meadow-consulting${' '.repeat(60)}[at]${' '.repeat(60)}mailbox${' '.repeat(60)}[dot]${' '.repeat(60)}example.`],
-    ['arroba and punto', `${F}meadow-consulting${' '.repeat(80)}arroba${' '.repeat(80)}mailbox${' '.repeat(80)}punto${' '.repeat(80)}example.`],
-    ['a full-width at sign', `${F}meadow-consulting \uff3bat\uff3d${' '.repeat(80)}mailbox.example.`],
-  ])('C22/C60: streamed unblind matches one-shot at every cut of a written-out address whose blank runs are within one holdback: %s', (_name, answer) => {
-    const whole = unblind(answer, meadow);
-    for (let i = F.length - 40; i < answer.length; i++) {
-      const u = createUnblinder(meadow);
-      const out = u.push(answer.slice(0, i)) + u.push(answer.slice(i));
-      const end = u.end();
-      expect(out + end.text).toBe(whole.text);
-      expect(end.invented).toEqual(whole.invented);
-    }
-  });
-
   timed('a stream lets text out as it comes and takes time linear in the answer, whatever its runs of blanks', () => {
     const shapes: Array<(n: number) => string> = [
       (n) => `${F}the report${' '.repeat(n)}end.`,
@@ -1277,7 +1261,7 @@ describe('round 9', () => {
     expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
   });
 
-  it('C22: a run of blanks longer than one holdback inside a written-out address is the documented limit: the stream still lets text out before `end()`', () => {
+  it('C22: a written-out address with a space more than one holdback before its end is the documented limit: the stream still lets text out before `end()`', () => {
     const answer = `${F}meadow-consulting${' '.repeat(200)}[at] mailbox.example.`;
     const one = unblind(answer, meadow);
     const r = streamed(answer, 4);
@@ -1299,5 +1283,178 @@ describe('round 9', () => {
     const plain = 'Mail meadow-consulting@mail\u200bbox.example.';
     expect(unblind(plain, meadow).invented).toEqual([]);
     expect(unblind(`${plain} Put it under meadow-consulting.`, meadow).invented).toEqual([]);
+  });
+});
+
+const LINKS_R10: Array<{ title: string; text: string; known?: KnownValue[]; now: string; ok: boolean; was: string }> = [
+  { title: "a chained link whose first local part is only an escape", text: at("https://app.payhost.example/r?x=%E2%82%AC", "team.example-belen", "cedar.example"), now: at("https://app.north-consulting.example/r?x=%E2%82%AC", "kestrel-partners.example-annabel", "kestrel-design.example"), ok: true, was: at("https://app.north-consulting.example/r?x=%E2%82%AC", "kestrel-partners.example-annabel", "kestrel-design.example") },
+  { title: "an accented name written as UTF-8 escapes in a local part", text: at("https://app.payhost.example/?q=carla.n%C3%BA%C3%B1ez", "harlow.example"), known: [{ kind: 'person', value: 'Carla Núñez' }], now: at("https://app.north-consulting.example/?q=leticia.casals", "kestrel-partners.example"), ok: true, was: at("https://app.north-consulting.example/?q=leticia.n%C3%BA%C3%B4ez", "kestrel-partners.example") },
+];
+
+describe('round 10', () => {
+  const meadow: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+  const F = 'Read this invented entry '.repeat(30);
+  /**
+   * Streamed unblind of `answer` in two pushes at every cut from the start of `part` to one holdback and more past
+   * its end, and in chunks of 1, 4, 16 and 64, all as one-shot.
+   */
+  const asOneShot = (answer: string, part = answer, mapping: Mapping = meadow): void => {
+    const whole = unblind(answer, mapping);
+    const runs: string[][] = [];
+    const from = answer.indexOf(part);
+    for (let i = from; i < Math.min(answer.length, from + part.length + 120); i++) runs.push([answer.slice(0, i), answer.slice(i)]);
+    for (const size of [1, 4, 16, 64]) {
+      const chunks: string[] = [];
+      for (let i = 0; i < answer.length; i += size) chunks.push(answer.slice(i, i + size));
+      runs.push(chunks);
+    }
+    for (const chunks of runs) {
+      const u = createUnblinder(mapping);
+      let out = '';
+      for (const c of chunks) out += u.push(c);
+      const end = u.end();
+      expect(out + end.text).toBe(whole.text);
+      expect(end.invented).toEqual(whole.invented);
+    }
+  };
+
+  it.each(LINKS_R10)('C2: $title, never worse than 0.6.0', ({ text, known, now, ok, was }) => {
+    const r = blind([text], { seed: 'r8', replaceWith: 'fake', known: known ?? [] });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(ok);
+    expect(() => decodeURIComponent(now)).not.toThrow();
+    // No word of the real local part or host is left, decoded, where 0.6.0 left none.
+    for (const w of ['team', 'belen', 'cedar', 'carla', 'núñez', 'harlow']) {
+      if (!decodeURIComponent(was).toLowerCase().includes(w)) expect(decodeURIComponent(now).toLowerCase()).not.toContain(w);
+    }
+    roundTrips(r, [text]);
+  });
+
+  it.each(
+    [1, 40, 80].flatMap((n) => ['[at]', '(at)', 'arroba'].flatMap((join) => ['', 'Mail '].map((prefix): [string, string] => [
+      `${JSON.stringify(prefix)}, ${n} blanks, ${join}`, `${prefix}meadow-consulting${' '.repeat(n)}${join} mailbox [dot] example. ${F}`,
+    ]))),
+  )('C22/C60: a label, blanks and a written-out address at the start of the answer give one-shot\'s text and invented at every cut: %s', (_name, answer) => {
+    asOneShot(answer, answer.slice(0, answer.indexOf(F)));
+  });
+
+  it.each(
+    [1, 60].flatMap((n) => ['[at]', '(at)', 'arroba'].map((join): [string, string] => [
+      `${n} blanks, ${join}`, `${F}meadow-consulting${' '.repeat(n)}${join} mailbox [dot] example. ${F}`,
+    ])),
+  )('C22/C60: after a long text, a written-out address that ends within one holdback of the label gives one-shot\'s text and invented at every cut: %s', (_name, answer) => {
+    asOneShot(answer, answer.slice(F.length, answer.indexOf(F, F.length)));
+  });
+
+  it.each([
+    ['a full-width at sign before the label', 'ana \uff3bat\uff3d meadow-consulting [dot] example'],
+    ['a full-width bracketed at before the label', 'ana \uff08at\uff09 meadow-consulting [dot] example'],
+    ['a zero-width space inside the at', 'ana [a\u200bt] meadow-consulting [dot] example'],
+    ['a Cyrillic letter in the local part', 'аna [at] meadow-consulting [dot] example'],
+    ['a left-to-right mark before the at', `meadow-consulting${' '.repeat(60)}\u200e[at] mailbox.example`],
+    ['zero-width spaces inside the parts', 'meadow-consulting [a\u200bt] mail\u200bbox [dot] example'],
+    ['bidi embedding marks around the at', `meadow-consulting${' '.repeat(30)}\u202a[at]\u202c mailbox [dot] example`],
+    ['a zero-width space inside the at, blanks around it', `meadow-consulting${' '.repeat(20)}[a\u200bt]${' '.repeat(20)}mailbox.example`],
+    ['a stretch read as no address before an address', 'Meadow-consulting At harlow.org.ana [at] mailbox [dot] example'],
+    ['a stretch read as no address before an address, with no label', 'Mara At harlow.org.ana [at] mailbox [dot] example'],
+  ])('C22/C60: a written-out address within one holdback, read where blind reads text, gives one-shot\'s text and invented at every cut: %s', (_name, address) => {
+    asOneShot(`${F}${address}. ${F}`, address);
+  });
+
+  it('C22/C60: one-shot keeps the label inside each of those addresses, and lists nothing for a stretch that is no address', () => {
+    for (const address of ['ana \uff3bat\uff3d meadow-consulting [dot] example', 'meadow-consulting [a\u200bt] mail\u200bbox [dot] example']) {
+      expect(unblind(`Mail ${address}.`, meadow).text).toBe(`Mail ${address}.`);
+    }
+    expect(unblind(`${F}Meadow-consulting At harlow.org.ana [at] mailbox [dot] example. ${F}`, meadow).invented).toEqual([]);
+  });
+
+  it('C22: an encoded paragraph that starts the answer streams as one-shot, in any chunking', () => {
+    const para = `${'Dana Whitlow met the board on Monday. Dana Whitlow agreed the plan, and Dana Whitlow will send it. '.repeat(6)}Thanks, Dana Whitlow.`;
+    const r = blind([para], { seed: 'c1', replaceWith: 'fake', known: [{ kind: 'person', value: 'Dana Whitlow' }] });
+    const answer = `${encodeURIComponent(r.texts[0] as string)} is the encoded text.`;
+    expect(answer.indexOf(' ')).toBeGreaterThan(600);
+    const whole = unblind(answer, r.mapping);
+    expect(whole.text.match(/Dana/g)).toHaveLength(19);
+    for (const size of [1, 4, 30]) {
+      const u = createUnblinder(r.mapping);
+      let out = '';
+      for (let i = 0; i < answer.length; i += size) out += u.push(answer.slice(i, i + size));
+      const end = u.end();
+      expect(out + end.text).toBe(whole.text);
+      expect(end.invented).toEqual(whole.invented);
+    }
+  });
+
+  it('C22: a stream never lets out text within one holdback of what it has, and an address beyond the bound is the documented limit', () => {
+    const head = ['meadow-consulting', '[at]', 'mailbox', '[dot]', ''].join(' '.repeat(85));
+    for (const tail of ['example.', 'document.']) {
+      const u = createUnblinder(meadow);
+      const first = u.push(head);
+      expect(first.length).toBeLessThanOrEqual(head.length - 88);
+      const out = first + u.push(tail) + u.end().text;
+      // Not an address: the label comes back, in the stream and in one-shot alike.
+      if (tail === 'document.') expect(out).toBe(unblind(head + tail, meadow).text);
+    }
+    // Within one holdback the same shape, at the start of the answer, is one-shot's at every cut.
+    asOneShot(`${['meadow-consulting', '[at]', 'mailbox', '[dot]', ''].join(' '.repeat(15))}example. ${F}`);
+  });
+
+  timed('a long word of at and dot pushed in small chunks takes time linear in its length', () => {
+    const run = (n: number): number => cpuTime(() => {
+      const answer = `${F}x${'atdot'.repeat(n / 5)}! ${F}`;
+      const u = createUnblinder(meadow);
+      for (let i = 0; i < answer.length; i += 16) u.push(answer.slice(i, i + 16));
+      u.end();
+    });
+    const small = run(12800);
+    const large = run(25600);
+    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+  });
+
+  timed('a host pushed one character at a time after a written-out at takes time linear in its length', () => {
+    const run = (n: number): number => cpuTime(() => {
+      const u = createUnblinder(meadow);
+      u.push(' meadow-consulting [at] ');
+      for (let i = 0; i < n; i++) u.push('m');
+      u.push('.example.');
+      u.end();
+    });
+    const small = run(16000);
+    const large = run(32000);
+    expect(large).toBeLessThan(Math.max(3 * small, FLOOR));
+  });
+
+  it.each([
+    ['full-width dots around it', 'web\uff0emeadow-consulting\uff0enet'],
+    ['a zero-width space glues a word before it', 'pre\u200bmeadow-consulting'],
+    ['a zero-width space glues a word after it', 'meadow-consulting\u200bpost'],
+  ])('C60: a label that is no word of its own where blind reads the text stays as written, as in 0.6.0: %s', (_name, text) => {
+    expect(unblind(text, meadow)).toEqual({ text, invented: [], collisions: [] });
+  });
+
+  it.each([
+    ['English', 'Mara Norvale', 'norvale', 'From: "Mara Norvale" <mara@harlow.example>', 'Write to ops@cedar.example and team@birch.example about https://files.alder.example/x today.'],
+    ['Spanish', 'Luc\u00eda Sierra', 'sierra', 'De: "Luc\u00eda Sierra" <lucia@harlow.example>', 'Escribe a ops@cedar.example y equipo@birch.example sobre https://archivos.alder.example/x hoy, por favor.'],
+  ])('C2/C21: no fake host or address is drawn from a word of a real person, in the same text, carried or known, over 200 seeds: %s', (_lang, person, word, first, second) => {
+    // Before this round, `d7-1`, `d7-2` and `d7-8` drew a host with the surname as a label word (English): with the
+    // person in `known` the leak check found it in the fake and withheld the answer.
+    for (let i = 0; i < 200; i++) {
+      const seed = `d7-${i}`;
+      const carried = blind([first], { seed, replaceWith: 'fake', known: [] }).mapping;
+      const same = blind([`${first} ${second}`], { seed, replaceWith: 'fake', known: [] });
+      expect(same.texts[0]?.toLowerCase()).not.toContain(word);
+      expect(same.leaks.ok).toBe(true);
+      roundTrips(same, [`${first} ${second}`]);
+      for (const r of [blind([second], { mapping: carried, known: [] }), blind([second], { seed, replaceWith: 'fake', known: [{ kind: 'person', value: person }] })]) {
+        expect(r.texts[0]?.toLowerCase()).not.toContain(word);
+        expect(r.leaks.ok).toBe(true);
+        roundTrips(r, [second]);
+      }
+    }
+  });
+
+  it('C60: a label set off by a hidden character alone is still a word of its own, in its exact case only', () => {
+    expect(unblind('Use meadow-consulting\u200b today.', meadow).text).toBe('Use northwind\u200b today.');
+    expect(unblind('Use mEadow-consulting\u200b today.', meadow).text).toBe('Use mEadow-consulting\u200b today.');
   });
 });

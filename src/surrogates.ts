@@ -33,23 +33,40 @@ const LINK_AT = /@|%40/g;
 const HOST_AFTER = /(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/y;
 const ANY_ESCAPE = /^%[0-9A-Fa-f]{2}$/;
 /**
- * Whether the escapes ending at `i` in `s` end a whole UTF-8 character
- * (`%E2%82%AC`): then the last of them is a real escape, not a bare `%`
- * before two hex letters (`100%dana`).
+ * Where the escapes of a whole UTF-8 character that end at `i` in `s` start
+ * (`%E2%82%AC`), and that character, or null when none ends there: then the
+ * last of them is a real escape, not a bare `%` before two hex letters
+ * (`100%dana`).
  */
-function utf8EndsAt(s: string, i: number): boolean {
+function utf8EndingAt(s: string, i: number): { from: number; ch: string } | null {
   let from = i;
   for (let n = 0; n < 4 && from >= 3 && ANY_ESCAPE.test(s.slice(from - 3, from)); n++) {
     from -= 3;
     try {
-      decodeURIComponent(s.slice(from, i));
-      return true;
+      return { from, ch: decodeURIComponent(s.slice(from, i)) };
     } catch {
       // Not a whole character yet: try one escape more.
     }
   }
-  return false;
+  return null;
 }
+
+/** A letter outside ASCII written as its UTF-8 escapes (`%C3%B1`, an n with a tilde). */
+const UTF8_ESCAPED = /%[C-Fc-f][0-9A-Fa-f](?:%[89ABab][0-9A-Fa-f]){1,3}/g;
+const LETTER = /^[\p{L}\p{M}]+$/u;
+
+/** A local part written in a link, decoded: escapes of ASCII characters and letters written as UTF-8 escapes (`n%C3%BA%C3%B1ez`). */
+const decodeLocal = (written: string): string =>
+  decodeLink(
+    written.replace(UTF8_ESCAPED, (run) => {
+      try {
+        const ch = decodeURIComponent(run);
+        return LETTER.test(ch) ? ch : run;
+      } catch {
+        return run;
+      }
+    }),
+  ).text;
 
 /** Letters and digits glued after a held host in a link. */
 const GLUED = /[A-Za-z0-9]+/y;
@@ -147,6 +164,12 @@ function fakeLanguage(fake: string): Lang | undefined {
 export interface SurrogateOptions {
   /** Lowercase words seen in the input or known values. Fakes avoid them. */
   avoid: Set<string>;
+  /**
+   * Lowercase words of the real people and companies of this call and of the
+   * `known` values, the carried mapping's among them. No word of a host label
+   * drawn is one. (Names and local-part words already avoid them: see `avoid`.)
+   */
+  realWords?: Set<string>;
   isAllowedHost(host: string): boolean;
   /** Where every fake is claimed and paired with the value as written. */
   log: PairLog;
@@ -197,6 +220,11 @@ export class Surrogates {
   private free(c: string): boolean {
     const l = asciiLower(c);
     return !this.used.has(l) && !this.opts.avoid.has(l);
+  }
+
+  /** Whether `word`, in any letter case, is a word of a real value (see `realWords`). */
+  private realWord(word: string): boolean {
+    return this.opts.realWords?.has(asciiLower(word)) ?? false;
   }
 
   private take(c: string): string {
@@ -591,7 +619,8 @@ export class Surrogates {
       const label = lang === 'es' ? `${noun}-${name}` : `${name}-${noun}`;
       const d = `${label}.example`;
       // With a non-breaking hyphen (U+2011) the label is the same word to unblind.
-      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.labelInInput(label)) return this.take(d);
+      // No word of the label is a word of a real value: the leak check would find that value inside the fake.
+      if (this.free(d) && !N.ORDINARY_LABELS.has(label) && !this.labelInInput(label) && !this.realWord(noun) && !this.realWord(name)) return this.take(d);
     }
     return this.take(`${this.syllables().toLowerCase()}-${this.used.size}.example`);
   }
@@ -876,6 +905,31 @@ export class Surrogates {
     const fallback: Piece[] = [];
     let after = 0;
     let next = 0;
+    /**
+     * The host 0.6.0 read from `at` to `end`, replaced as a host. Where it went into the local part of an address read
+     * above (`dana%61@team.example-belen@...`), it is still 0.6.0's, and that address starts after it, so no word of
+     * the host is kept as a role word, whatever is left of the local part before it.
+     */
+    const hostOf060 = (at: number, end: number, sign: string, host: string): void => {
+      if (free(at, end)) {
+        fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+        return;
+      }
+      let k = next;
+      while (k < pieces.length && (pieces[k] as Piece).start <= at) k++;
+      const p = pieces[k];
+      if (p?.at === undefined || !(p.start < end && end <= p.at && free(at, p.start))) return;
+      fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+      const { at: pAt, sign: pSign = '@', dom: pDom = '' } = p;
+      const rest = s.slice(end, pAt);
+      if (/[A-Za-z0-9]/.test(rest)) {
+        p.start = end;
+        p.rep = () => this.linkAddress(rest, pSign, pDom, lang);
+      } else {
+        p.start = pAt;
+        p.rep = () => pSign + this.domain(pDom, lang);
+      }
+    };
     for (const [start, local, sign, host] of this.oldAddresses(s, 0, s.length)) {
       const at = start + local.length;
       const end = at + sign.length + host.length;
@@ -887,7 +941,7 @@ export class Surrogates {
       if (first >= at) {
         // The whole local part is another piece's (`harlow.example@sns...` read as one address above): the host
         // 0.6.0 read after it still gets its fake.
-        if (free(at, end)) fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+        hostOf060(at, end, sign, host);
         after = end;
         continue;
       }
@@ -902,28 +956,15 @@ export class Surrogates {
       }
       const written = s.slice(first, at);
       if (!/[A-Za-z0-9]/.test(written)) {
-        // Nothing of the local part is left to replace: the host still gets its fake.
-        if (free(at, end)) fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+        // Nothing of the local part is left to replace (`%E2%82%AC@team.example-belen@...`): the host still gets its fake.
+        hostOf060(at, end, sign, host);
       } else if (free(first, end)) {
         // The same reading as an address found above, the known-address check included.
         fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang) });
       } else if (free(first, at)) {
-        fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.localFake(decodeLink(written).text, lang)) });
-        // Its host went into the local part of an address read above (`dana%61@team.example-belen@...`): the host is
-        // 0.6.0's, replaced as a host, and that address starts after it, so no word of the host is kept as a role word.
-        const p = pieces[next] as Piece | undefined;
-        if (p?.at !== undefined && at < p.start && p.start < end && end <= p.at) {
-          fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
-          const { at: pAt, sign: pSign = '@', dom: pDom = '' } = p;
-          const rest = s.slice(end, pAt);
-          if (/[A-Za-z0-9]/.test(rest)) {
-            p.start = end;
-            p.rep = () => this.linkAddress(rest, pSign, pDom, lang);
-          } else {
-            p.start = pAt;
-            p.rep = () => pSign + this.domain(pDom, lang);
-          }
-        }
+        fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.localFake(decodeLocal(written), lang)) });
+        // Its host went into the local part of an address read above (`dana%61@team.example-belen@...`).
+        hostOf060(at, end, sign, host);
       }
       after = end;
     }
@@ -988,7 +1029,7 @@ export class Surrogates {
    * stands, a role mailbox at a public provider included.
    */
   private linkAddress(written: string, sign: string, dom: string, lang: Lang): string {
-    const local = decodeLink(written).text;
+    const local = decodeLocal(written);
     let fake = this.address(local, sign, dom, lang);
     let fakeLocal = fake.slice(0, fake.lastIndexOf(sign));
     // The leak check reads the address without the separators before its first letter or digit (`-team@`).
@@ -1024,7 +1065,16 @@ export class Surrogates {
     let first = start;
     for (let i = start; i > floor;) {
       if (i >= 3 && ANY_ESCAPE.test(s.slice(i - 3, i))) {
-        if (parseInt(s.slice(i - 2, i), 16) >= 0x80) return utf8EndsAt(s, i) ? first : i - 2;
+        if (parseInt(s.slice(i - 2, i), 16) >= 0x80) {
+          // A letter written as its UTF-8 escapes (`n%C3%BA%C3%B1ez`) is the local part's; any other character, or
+          // part of one, ends it, never split.
+          const whole = utf8EndingAt(s, i);
+          if (!whole) return i - 2;
+          if (!LETTER.test(whole.ch)) return first;
+          i = whole.from;
+          first = i;
+          continue;
+        }
         if (!LOCAL_ESCAPE.test(s.slice(i - 3, i))) break;
         i -= 3;
         first = i;

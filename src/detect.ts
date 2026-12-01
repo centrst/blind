@@ -143,6 +143,16 @@ export function emailSpans(text: string): Span[] {
   return out;
 }
 
+/**
+ * Every stretch the written-out address pattern reads in `text`, an address
+ * or not (`Meadow-consulting At harlow.org`, which is none). Each is read as
+ * one, so what comes after it is read from its end: a stream cuts no piece
+ * inside one, so each piece is read as the whole text is.
+ */
+export function writtenStretches(text: string): Span[] {
+  return [...text.matchAll(WRITTEN_EMAIL)].map((m) => ({ start: m.index, end: m.index + m[0].length, kind: 'email', priority: PRIORITY.email }));
+}
+
 export const emailDetector: Detector = {
   name: 'email',
   detect(text, ctx) {
