@@ -974,19 +974,39 @@ export class Surrogates {
       after = end;
     }
     let f = 0;
+    let before = 0;
     held.forEach(([start, end, host], k) => {
       if (dropped.has(k)) return;
       // Hits and fallback addresses come in order: skip the addresses that end before this hit.
       while (f < fallback.length && (fallback[f] as Piece).end <= start) f++;
       if (f < fallback.length && (fallback[f] as Piece).start < end) return;
+      // Letters or digits glued before the host (`12345quorvex.example`) are scrambled where 0.6.0 scrambled the
+      // token they made with the host's first label (six letters or digits or more, a digit among them), and left to
+      // the words around them otherwise. An escape before them stays whole (`%2F9bquorvex.example` scrambles `9b`),
+      // and so does a double-encoded one (`%2540quorvex.example`, an encoded at sign, scrambles nothing).
+      let first = start;
+      while (first > before && /[A-Za-z0-9]/.test(s[first - 1] as string)) first--;
+      if (first >= 1 && ANY_ESCAPE.test(s.slice(first - 1, first + 2))) {
+        first = Math.min(start, first + 2);
+        if (s.slice(first - 3, first) === '%25' && /^[0-9A-Fa-f]{2}/.test(s.slice(first, start))) first = Math.min(start, first + 2);
+      }
+      const lead = s.slice(first, start);
+      const token = lead + (/^[A-Za-z0-9]*/.exec(s.slice(start, end))?.[0] ?? '');
+      const scramble = lead !== '' && token.length >= 6 && this.scrambled(token) && free(first, start) && (f === 0 || (fallback[f - 1] as Piece).end <= first);
+      if (!scramble) first = start;
+      const head = (): string => (scramble ? this.digitsLike(lead, false) : '');
       // Letters or digits glued after the host (`quorvex.e%78amplebelen`) are scrambled with it, as 0.6.0 scrambled
       // the token they made.
       GLUED.lastIndex = end;
       const glued = GLUED.exec(s)?.[0] ?? '';
       const stop = end + glued.length;
       if (glued && free(end, stop) && !(f < fallback.length && (fallback[f] as Piece).start < stop)) {
-        pieces.push({ start, end: stop, rep: () => this.heldHost(s.slice(start, end), host, lang) + this.digitsLike(glued, false) });
-      } else pieces.push({ start, end, rep: () => this.heldHost(s.slice(start, end), host, lang) });
+        pieces.push({ start: first, end: stop, rep: () => head() + this.heldHost(s.slice(start, end), host, lang) + this.digitsLike(glued, false) });
+        before = stop;
+      } else {
+        pieces.push({ start: first, end, rep: () => head() + this.heldHost(s.slice(start, end), host, lang) });
+        before = end;
+      }
     });
     for (const p of fallback) pieces.push(p);
     pieces.sort((a, b) => a.start - b.start);

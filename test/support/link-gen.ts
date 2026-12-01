@@ -3,7 +3,8 @@
  * `test/consumer-regressions.test.ts`: addresses with escaped letters and
  * separators, held hosts, the separators `+ _ - %` between them, and chains
  * of addresses where one starts on another's host (`ana@cedar.example@...`),
- * from a fixed sequence, so the same seed gives the same links. Every value is
+ * and identifiers glued before or after a held host (`12345quorvex.example`,
+ * `quorvex.exampleab12cd34`), from fixed sequences, so the same seed gives the same links. Every value is
  * invented and every host is under `.example`. `scripts/kept-by-060.ts`
  * rebuilds `kept-by-060.json` from them.
  */
@@ -13,11 +14,18 @@ export interface GeneratedLink {
   words: string[];
   /** The label of each address host (`harlow` of `harlow.example`). */
   hosts: string[];
+  /** The identifiers glued to a held host, read as substrings (see `idLeft`). */
+  ids: string[];
 }
 
 export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
   let seed = seed0;
   const next = (k: number): number => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 16) % k;
+  // A second sequence for the glued identifiers, so the rest of each link is what it was before they were added.
+  let seed2 = seed0 + 7;
+  const next2 = (k: number): number => ((seed2 = (Math.imul(seed2, 1103515245) + 12345) >>> 0) >>> 16) % k;
+  // Digits, letters and digits, and letters only: 0.6.0 scrambled the first two with the host's first label.
+  const IDS = ['12345', '73019', 'ab12cd34', 'q7x2m9', '9b', 'tuvwxy', 'kqzrnv'];
   const pick = <T>(xs: readonly T[]): T => xs[next(xs.length)] as T;
   // No word of the fake host lists (`vidal` is one), so a fake host never reads as a word left in place.
   const NAMES = ['ana', 'ruiz', 'belen', 'ortega', 'dana', 'mercer', 'rosa', 'quillon', 'ines', 'marlow'];
@@ -56,7 +64,15 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
         path += `@${second}${pick(['_', '-', '+'])}${local.join('.')}@${third}`;
       }
     }
-    links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)] });
+    const ids: string[] = [];
+    if (next2(3) === 0) {
+      const id = IDS[next2(IDS.length)] as string;
+      const held = ['quorvex.example', 'sns.quorvex.example'][next2(2)] as string;
+      ids.push(id);
+      hosts.push('quorvex');
+      path += ['/', '?q=', '%2F', '-'][next2(4)] + (next2(2) ? `${id}${held}` : `${held}${id}`);
+    }
+    links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)], ids });
   }
   return links;
 }
@@ -66,6 +82,12 @@ export function wordLeft(out: string, word: string): boolean {
   const re = new RegExp(`(?<![a-z])${word}(?![a-z])`);
   const lower = out.toLowerCase();
   return re.test(lower) || re.test(lower.replace(/%([0-9a-f]{2})/g, (m: string, h: string) => (parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : m)));
+}
+
+/** Whether the identifier `id` is left anywhere in `out`, as written or with its ASCII escapes decoded, in any letter case. */
+export function idLeft(out: string, id: string): boolean {
+  const lower = out.toLowerCase();
+  return lower.includes(id) || lower.replace(/%([0-9a-f]{2})/g, (m: string, h: string) => (parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : m)).includes(id);
 }
 
 /** The options each generated link is blinded with, the same for 0.6.0 and for this branch. */

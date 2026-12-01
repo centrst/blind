@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { blind, createUnblinder, unblind, type KnownValue, type Mapping } from '../src/index.js';
-import { linksFingerprint, LINK_OPTIONS, makeLinks, wordLeft } from './support/link-gen.js';
+import { idLeft, linksFingerprint, LINK_OPTIONS, makeLinks, wordLeft } from './support/link-gen.js';
 
 /** A later turn of the conversation `first` started, on a copy of its mapping. */
 const later = (texts: string[], mapping: Mapping, known: KnownValue[] = []) =>
@@ -441,8 +441,8 @@ const timed = it.skipIf(Boolean(process.env.BLIND_SKIP_PERF));
 /**
  * Holds `run` to time linear in its size: `run(2 * n)` takes less than three times `run(n)`, or `FLOOR`, whichever is
  * more. Each is the least CPU time of five runs. A failure names the input and gives both times. `n` is chosen so the
- * smaller run takes well over `FLOOR` here, and time that grows with the square of the size would be several times
- * over the bound.
+ * smaller run takes well over `FLOOR` here. Time that grows with the square of the size comes to about four times the
+ * smaller run, over the bound of three; time that grows faster is further over.
  */
 const expectLinear = (input: string, run: (n: number) => void, n: number): void => {
   const small = cpuTime(() => run(n));
@@ -1054,7 +1054,7 @@ describe('round 7', () => {
     const worse: string[] = [];
     let total = 0;
     let left = 0;
-    links.forEach(({ link, words, hosts }, i) => {
+    links.forEach(({ link, words, hosts, ids }, i) => {
       const src = `Link: ${link}`;
       const r = blind([src], LINK_OPTIONS(i));
       const kept = new Set(KEPT_BY_060.kept[i] ?? []);
@@ -1063,6 +1063,13 @@ describe('round 7', () => {
         if (!wordLeft(r.texts[0]!, w)) continue;
         left++;
         if (!kept.has(w)) worse.push(`${i}:${w}`);
+      }
+      // An identifier glued to a held host is read as a substring: it can be glued to a fake host on either side.
+      for (const id of ids) {
+        total++;
+        if (!idLeft(r.texts[0]!, id)) continue;
+        left++;
+        if (!kept.has(id)) worse.push(`${i}:${id}`);
       }
       if (unblind(r.texts[0]!, r.mapping).text !== src) worse.push(`${i}:round trip`);
     });
@@ -1254,7 +1261,7 @@ describe('round 9', () => {
       u.push('[at] mailbox.example.');
       u.end();
     };
-    expectLinear('blanks pushed one at a time after a label, before `[at]`', run, 40000);
+    expectLinear('blanks pushed one at a time after a label, before `[at]`', run, 120000);
   });
 
   it('C22: a written-out address with a space more than one holdback before its end is the documented limit: the stream still lets text out before `end()`', () => {
@@ -1635,5 +1642,76 @@ describe('round 12', () => {
     expect(unblind('Use your meadow-consulting address.', meadow).text).toBe('Use your northwind address.');
     const spanish: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'asesoria-norte.example' }] };
     expect(unblind('Use your asesoria-norte address.', spanish).text).toBe('Use your northwind address.');
+  });
+});
+
+const LINKS_R13: Array<{ title: string; text: string; now: string; ok: boolean; was: string; wasOk: boolean }> = [
+  { title: "digits glued before a held host", text: "https://invoice.example/i/12345quorvex.example", now: "https://harbour-advisory.example/i/88120fernhill-consulting.example", ok: true, was: "https://harbour-advisory.example/i/88120zfjlfty.example", wasOk: true },
+  { title: "letters and digits glued before a held host", text: "https://invoice.example/i/ab12cd34quorvex.example", now: "https://harbour-advisory.example/i/uv22bz23fernhill-consulting.example", ok: true, was: "https://harbour-advisory.example/i/uv22bz23lftytpd.example", wasOk: true },
+  { title: "letters only glued before a held host", text: "https://invoice.example/i/abcdefquorvex.example", now: "https://harbour-advisory.example/i/abcdeffernhill-consulting.example", ok: true, was: "https://harbour-advisory.example/i/abcdefquorvex.example", wasOk: false },
+];
+
+describe('round 13', () => {
+  const meadow: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'meadow-consulting.example' }] };
+  const empty: Mapping = { ...OLD_CAPITALS, pairs: [] };
+  const F = 'Read this invented entry '.repeat(30);
+  /** `answer` pushed a character at a time: what came out before `end()`, and all of it. */
+  const byChar = (answer: string, mapping: Mapping = meadow): { before: number; text: string; invented: string[] } => {
+    const u = createUnblinder(mapping);
+    let out = '';
+    for (const ch of answer) out += u.push(ch);
+    const end = u.end();
+    return { before: out.length, text: out + end.text, invented: end.invented };
+  };
+
+  it.each(LINKS_R13)('C2: $title gets the scrambling 0.6.0 gave the token it made with the host, never worse than 0.6.0', ({ text, now, ok, was, wasOk }) => {
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }] });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(ok);
+    // 0.6.0 wrote `was`: the identifier is left only where 0.6.0 left it.
+    const id = /\/i\/([a-z0-9]+?)quorvex/.exec(text)?.[1] as string;
+    if (!was.includes(id)) expect(now).not.toContain(id);
+    expect(ok || !wasOk).toBe(true);
+    roundTrips(r, [text]);
+  });
+
+  it('C22: one push of a long run of blanks inside a stretch read as no address streams as one-shot', () => {
+    const answer = `Mara${' '.repeat(16000)}At harlow.example.ana [at] mailbox [dot] example`;
+    const u = createUnblinder(empty);
+    const out = u.push(answer);
+    const end = u.end();
+    const whole = unblind(answer, empty);
+    expect(out + end.text).toBe(whole.text);
+    expect(end.invented).toEqual(whole.invented);
+  });
+
+  timed('one push of a long run of blanks inside a stretch read as no address takes time linear in its length', () => {
+    expectLinear('`Mara`, a run of blanks, then `At harlow.example.ana [at] mailbox [dot] example`, in one push', (n) => {
+      const u = createUnblinder(empty);
+      u.push(`Mara${' '.repeat(n)}At harlow.example.ana [at] mailbox [dot] example`);
+      u.end();
+    }, 128000);
+    // The stretch that could start inside the old one is looked for once, however many spaces come before it.
+    expectLinear('`Mara`, a run of blanks, `At`, a long host word, then `.example.ana [at] mailbox [dot] example`, in one push', (n) => {
+      const u = createUnblinder(empty);
+      u.push(`Mara${' '.repeat(n)}At ${'h'.repeat(n)}.example.ana [at] mailbox [dot] example`);
+      u.end();
+    }, 96000);
+  });
+
+  it('C22: a host label in the held text holds back every space of a stretch read as no address: the text still comes out as one-shot', () => {
+    const answer = `meadow-consulting;${'Mara At harlow.org;'.repeat(400)}`;
+    const r = byChar(answer);
+    const whole = unblind(answer, meadow);
+    expect(r.text).toBe(whole.text);
+    expect(r.invented).toEqual(whole.invented);
+  });
+
+  it('C22: an address that starts inside a stretch read as no address and ends more than one holdback later is the documented limit: the text is one-shot\'s, the stream can list it', () => {
+    const answer = `${F}Write to Mara At harlow.org${'.x'.repeat(200)} [at] mailbox [dot] example today.`;
+    const r = byChar(answer);
+    const whole = unblind(answer, meadow);
+    expect(r.text).toBe(whole.text);
+    expect(whole.invented).toEqual([]);
   });
 });

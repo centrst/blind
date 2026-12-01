@@ -153,18 +153,22 @@ const WRITTEN_STRETCH = new RegExp(WRITTEN_EMAIL.source, 'giu');
 /** The `meta` of a stretch `emailSpans` hands back that is no address (`Mara At harlow.org`). */
 export const NO_ADDRESS = 'no-address';
 
+const WRITTEN_STICKY = new RegExp(WRITTEN_EMAIL.source, 'iuy');
+
 /**
- * Where the first stretch the written-out address pattern reads in `text`
- * from `from` on starts, or `Infinity`. A stream may end a piece at a space
- * inside a stretch that is no address when the text after that space reads
- * no stretch before the old one ends: then it is read from there as the
- * whole text is.
+ * The last place from `from` to before `to` where the written-out address
+ * pattern reads a stretch in `text`, or -1. A stream may end a piece at a
+ * space inside a stretch that is no address when the text after that space
+ * starts no stretch before the old one ends: then it is read from there as
+ * the whole text is. Each place is tried once, from the end back, so the
+ * search costs one pass over the stretch however many spaces it holds.
  */
-export function writtenFrom(text: string, from: number): number {
-  WRITTEN_STRETCH.lastIndex = from;
-  const m = WRITTEN_STRETCH.exec(text);
-  WRITTEN_STRETCH.lastIndex = 0;
-  return m ? m.index : Infinity;
+export function lastWrittenStart(text: string, from: number, to: number): number {
+  for (let q = to - 1; q >= from; q--) {
+    WRITTEN_STICKY.lastIndex = q;
+    if (WRITTEN_STICKY.test(text)) return q;
+  }
+  return -1;
 }
 
 /**

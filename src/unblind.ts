@@ -1,6 +1,6 @@
 import { detectAmounts, formatNumber, parseNumber, type AmountOcc } from './amounts.js';
 import { detectDates, renderDate, shiftOcc, type DateOcc } from './dates.js';
-import { emailHost, emailSpans, linkRanges, NO_ADDRESS, resolveSpans, urlHost, writtenFrom, writtenStretches } from './detect.js';
+import { emailHost, emailSpans, lastWrittenStart, linkRanges, NO_ADDRESS, resolveSpans, urlHost, writtenStretches } from './detect.js';
 import { detectionText, foldLookalikes, INVISIBLE } from './fold.js';
 import { AT_SRC, FAKES, ORDINARY_LABELS } from './names.js';
 import { PLACEHOLDER_RE } from './replace.js';
@@ -516,10 +516,14 @@ export interface Unblinder {
  * end can be cut at that space before the rest has come, and then read apart.
  * A piece ends at a space blind's detection keeps (never U+FEFF), never
  * inside a value, a label, an address that keeps a label or a stretch the
- * written-out address pattern reads, unless that stretch is no address and
- * the text after the space reads no stretch before it ends. The held text is
+ * written-out address pattern reads, unless that stretch is no address, no
+ * stretch could start after the space before it ends, and no host label is
+ * held (one holds every space of such a stretch). An address that starts
+ * inside such a stretch and ends more than one holdback after the space can
+ * then be listed where one-shot lists nothing, as in 0.6.0. The held text is
  * read again only when a space has come within reach that the last look did
- * not have, and after a look that found none free, only once it has doubled.
+ * not have, and after a look that found none free, only once it has doubled,
+ * so text after it can be held until then.
  *
  * A push looks for values once the stream holds a few holdbacks of text, in
  * the held-back tail and what came after it, and the piece it lets out is
@@ -583,17 +587,31 @@ export function createUnblinder(mapping: Mapping, opts?: UnblindOptions): Unblin
       // only where the text after the space would read a stretch before it ends (`Meadow-consulting At harlow.org.ana
       // [at] mailbox [dot] example`): otherwise the piece after the space is read from its end, as the whole text is.
       const inside = new Uint8Array(pending.length + 1);
-      const looseEnd = new Uint32Array(pending.length + 1);
+      // For each place inside a stretch that is no address, that stretch (counted from 1), and for each such stretch
+      // the last place inside it where another stretch could start, found once: a space at or after it may end a piece.
+      const loose = new Uint32Array(pending.length + 1);
+      const looseStretches: Span[] = [];
+      const lastStart = new Map<number, number>();
       for (const s of spans) if (s.outerEnd > s.outerStart + 1) inside.fill(1, s.outerStart + 1, s.outerEnd);
       for (const [a, b] of found) if (b > a + 1) inside.fill(1, a + 1, b);
-      for (const s of stretches) if (s.end > s.start + 1) (s.meta === NO_ADDRESS ? looseEnd.fill(s.end, s.start + 1, s.end) : inside.fill(1, s.start + 1, s.end));
+      for (const s of stretches) {
+        if (s.end <= s.start + 1) continue;
+        if (s.meta !== NO_ADDRESS) inside.fill(1, s.start + 1, s.end);
+        else loose.fill(looseStretches.push(s), s.start + 1, s.end);
+      }
       // The last place before the held-back tail where a piece may end.
       let k = reach - 1;
       for (; k >= 0; k--) {
         const c = spaces[k] as number;
         if (inside[c]) continue;
-        const end = looseEnd[c] as number;
-        if (!end || writtenFrom(pending, c + 1) >= end) break;
+        const n = loose[c] as number;
+        if (!n) break;
+        let q = lastStart.get(n);
+        if (q === undefined) {
+          const s = looseStretches[n - 1] as Span;
+          lastStart.set(n, (q = lastWrittenStart(pending, s.start + 1, s.end)));
+        }
+        if (q <= c) break;
       }
       if (k < 0) {
         tried = reach;
