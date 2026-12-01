@@ -448,10 +448,10 @@ const timed = it.skipIf(Boolean(process.env.BLIND_SKIP_PERF));
  * about four times the smaller run, over the bound of three, in both measurements; time that grows faster is further
  * over.
  */
-const expectLinear = (input: string, run: (n: number) => void, n: number, scale: 2 | 4 = 2): void => {
+const expectLinear = (input: string, run: (n: number) => void, n: number, scale: 2 | 4 = 2, bound: number = scale === 2 ? 3 : 9): void => {
   // Twice the size against three times the time; four times the size against nine times, for inputs whose time varies
-  // more between runs: time that grows with the square comes to sixteen times there.
-  const bound = scale === 2 ? 3 : 9;
+  // more between runs: time that grows with the square comes to sixteen times there. A smaller bound holds work that
+  // should not grow with `n` at all.
   const measure = (): [number, number] => [cpuTime(() => run(n)), cpuTime(() => run(scale * n))];
   const over = ([small, large]: [number, number]): boolean => large >= Math.max(bound * small, FLOOR);
   const times = (t: [number, number]): string => `size ${n} took ${t[0].toFixed(2)} ms, size ${scale * n} took ${t[1].toFixed(2)} ms`;
@@ -532,7 +532,7 @@ describe('held hosts in links, round 3 (#81)', () => {
     const large = cpuTime(() => later([link(4000)], first.mapping));
     expect(large, `the same link, 4,000 of each: ${large.toFixed(2)} ms`).toBeLessThan(2000);
     const comp = (n: number): string => `https://cdn.payhost.example/${'a'.repeat(n)}.quorvex.example.pdf`;
-    expectLinear('a link with one long component before a held host', (n) => run(comp(n)), 48000);
+    expectLinear('a link with one long component before a held host', (n) => run(comp(n)), 24000, 4);
     const claude = `See https://${'a.'.repeat(1000)}evil.example/${'b.'.repeat(2000)}x`;
     const long = cpuTime(() => blind([claude], { replaceWith: 'fake', known: [], seed: 'links' }));
     expect(long, `a link of 1,000 \`a.\` labels in its host and 2,000 in its path: ${long.toFixed(2)} ms`).toBeLessThan(1000);
@@ -2020,7 +2020,7 @@ const LINKS_R21: Array<{ title: string; text: string; opts: { allowDomains?: str
   { title: "a known address with an escaped first letter in its last label", text: "https://invoice.example/i/info@gmail.%63om", opts: {"known":[{"kind":"email","value":"info@gmail." + "com"}]}, gone: "info@gmail." + "com", now: "https://harbour-advisory.example/i/prescott@gmail.example", was: "https://harbour-advisory.example/i/info@gmail.%63om" },
   { title: "a known personal address with an escaped dot in its host", text: "https://invoice.example/i/dana.mercer@gmail%2Ecom", opts: {"known":[{"kind":"email","value":"dana.mercer@gmail." + "com"}]}, gone: "dana.mercer@gmail." + "com", now: "https://harbour-advisory.example/i/prescott.fairclough@gmail%2Eexample", was: "https://harbour-advisory.example/i/dana.mercer@gmail%2Ecom" },
   { title: "escaped digits glued after a held host the read-on stops at", text: "https://invoice.example/i/ana@cedar.example%61b.io%37%33019", opts: {"known":[{"kind":"domain","value":"ab.io"}]}, gone: "73019", now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.exampleoakridge-accounts.example%38%38120", was: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example%61b.io%37%33019" },
-  { title: "a known mailbox inside a local part whose host runs on into a held host", text: "https://invoice.example/i/dana_info@gmail." + "com%2Eab.io", opts: {"known":[{"kind":"email","value":"info@gmail." + "com"},{"kind":"domain","value":"ab.io"}]}, gone: "info@gmail." + "com", now: "https://harbour-advisory.example/i/prescott_info@fairclough." + "fraser%2Efernhill-consulting.example", was: "https://harbour-advisory.example/i/prescott_info@gmail." + "com%2Eab.io" },
+  { title: "a known mailbox inside a local part whose host runs on into a held host", text: "https://invoice.example/i/dana_info@gmail." + "com%2Eab.io", opts: {"known":[{"kind":"email","value":"info@gmail." + "com"},{"kind":"domain","value":"ab.io"}]}, gone: "info@gmail." + "com", now: "https://harbour-advisory.example/i/prescott_info@oakridge-accounts.example", was: "https://harbour-advisory.example/i/prescott_info@gmail." + "com%2Eab.io" },
   { title: "a known mailbox after a separator inside a local part", text: "https://invoice.example/i/dana%2Binfo%40post.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example"}]}, gone: "info@post.example", now: "https://harbour-advisory.example/i/prescott%2Bfairclough%40post.example", was: "https://harbour-advisory.example/i/dana%8prescott%40post.example" },
 ];
 
@@ -2122,5 +2122,60 @@ describe('round 22', () => {
     let early = '';
     for (let i = 0; i < 200; i++) early += u.push(` word${i}`);
     expect(early.length).toBeGreaterThan(600);
+  });
+});
+
+/** Links from round 22's findings, with 0.6.0's blind text (`was`); `same` rows must give exactly 0.6.0's text. */
+const LINKS_R23: Array<{ title: string; text: string; opts: Record<string, unknown>; gone: string; now: string; was: string; same: boolean }> = [
+  { title: "a known mailbox after a separator, the longer known one listed first", text: "https://invoice.example/i/dana%2Binfo%40post.example", opts: {"allowDomains": ["post.example"], "known": [{"kind": "email", "value": "dana+info@post.example"}, {"kind": "email", "value": "info@post.example"}]}, gone: "info@post.example", now: "https://harbour-advisory.example/i/prescott%2Bfairclough%40post.example", was: "https://harbour-advisory.example/i/dana%8prescott%40post.example", same: false },
+  { title: "a known mailbox after a separator, the shorter known one listed first", text: "https://invoice.example/i/dana%2Binfo%40post.example", opts: {"allowDomains": ["post.example"], "known": [{"kind": "email", "value": "info@post.example"}, {"kind": "email", "value": "dana+info@post.example"}]}, gone: "info@post.example", now: "https://harbour-advisory.example/i/prescott%2Bfairclough%40post.example", was: "https://harbour-advisory.example/i/dana%8prescott%40post.example", same: false },
+  { title: "an escaped host that runs on into an allowed host", text: "https://invoice.example/i/info@post%2Etenant4711%2Epost%2Eexample", opts: {"allowDomains": ["post.example"]}, gone: "tenant4711", now: "https://harbour-advisory.example/i/info@prescott%2Efernhill-consulting%2Eexample%2Euvdfbzf", was: "https://harbour-advisory.example/i/info@post%8Vdfbzfj4279%7Pdjnv%9Qiwswzhh", same: false },
+  { title: "a mapped name between escapes in the longer reading of an allowed host", text: "https://invoice.example/i/info@post.example%2Ea.Dana%61.post.example", opts: {"allowDomains": ["post.example"], "known": [{"kind": "person", "value": "Dana"}]}, gone: "dana", now: "https://harbour-advisory.example/i/info@post.example%2Ea.Jocelyn%61.post.example", was: "https://harbour-advisory.example/i/info@post.example%2Ea.Jocelyn%61.post.example", same: true },
+  { title: "a mapped surname before an escaped letter in the longer reading", text: "https://invoice.example/i/info@post.example%2Dx.Mercer%7A.post.example", opts: {"allowDomains": ["post.example"], "known": [{"kind": "person", "value": "Dana Mercer"}]}, gone: "mercer", now: "https://harbour-advisory.example/i/info@post.example%2Dx.Ashby%7A.post.example", was: "https://harbour-advisory.example/i/info@post.example%2Dx.Ashby%7A.post.example", same: true },
+  { title: "the same at a public provider with no options", text: "https://invoice.example/i/info@gmail." + "com%2Dx.Mercer%7A.gmail.com", opts: {"known": [{"kind": "person", "value": "Dana Mercer"}]}, gone: "mercer", now: "https://harbour-advisory.example/i/info@gmail." + "com%2Dx.Ashby%7A.gmail.com", was: "https://harbour-advisory.example/i/info@gmail." + "com%2Dx.Ashby%7A.gmail.com", same: true },
+  { title: "a mapped first name before an escaped letter in the longer reading", text: "https://invoice.example/i/info@post.example%2Dx.Dana%61.post.example", opts: {"allowDomains": ["post.example"], "known": [{"kind": "person", "value": "Dana Mercer"}]}, gone: "dana", now: "https://harbour-advisory.example/i/info@post.example%2Dx.Jocelyn%61.post.example", was: "https://harbour-advisory.example/i/info@post.example%2Dx.Jocelyn%61.post.example", same: true },
+  { title: "held hosts that end an address host after a private one", text: "https://invoice.example/i/kim@cedar.example%2Eab%2Eio.quorvex.example", opts: {"known": [{"kind": "domain", "value": "ab.io"}, {"kind": "domain", "value": "quorvex.example"}]}, gone: "ab.io", now: "https://harbour-advisory.example/i/prescott@oakridge-accounts.example", was: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example%2Eab%2Eio.quorvex.example", same: false },
+  { title: "a held host in the middle of an allowed host", text: "https://invoice.example/i/info@post.example%2Dx.cedar.io.post.example", opts: {"allowDomains": ["post.example"], "known": [{"kind": "domain", "value": "cedar.io"}]}, gone: "cedar.io", now: "https://harbour-advisory.example/i/info@post.example%2Dx.fernhill-consulting.example.post.example", was: "https://harbour-advisory.example/i/info@post.example%2Dx.cedar.io.post.example", same: false },
+  { title: "a held host written with escapes in the middle of an allowed host", text: "https://invoice.example/i/info@post.example%2Eab%2Eio.post.example", opts: {"allowDomains": ["post.example"], "known": [{"kind": "domain", "value": "ab.io"}]}, gone: "ab.io", now: "https://harbour-advisory.example/i/info@post.example%2Efernhill-consulting%2Eexample.post.example", was: "https://harbour-advisory.example/i/info@post.example%2Eab%2Eio.post.example", same: false },
+  { title: "a held host that ends an address host after short labels", text: "https://invoice.example/i/kim@x." + "co%2Eab%2Eio", opts: {"known": [{"kind": "domain", "value": "ab.io"}]}, gone: "x." + "co", now: "https://harbour-advisory.example/i/prescott@oakridge-accounts%2Eexample", was: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example%2Eab%2Eio", same: false },
+  { title: "a local part kept as written that holds two known mailboxes", text: "https://invoice.example/i/team%2Binfo%40post.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"team+info@post.example"},{"kind":"email","value":"info@post.example"}]}, gone: "info@post.example", now: "https://harbour-advisory.example/i/prescott%2Bfairclough%40post.example", was: "https://harbour-advisory.example/i/team%8prescott%40post.example", same: false },
+  { title: "a known address whose host ends in a held host", text: "https://invoice.example/i/info@x." + "co%2Eab%2Eio", opts: {"known":[{"kind":"email","value":"info@x." + "co.ab.io"},{"kind":"domain","value":"ab.io"}]}, gone: "x." + "co", now: "https://harbour-advisory.example/i/prescott@oakridge-accounts%2Eexample", was: "https://harbour-advisory.example/i/info@fernhill-consulting.example%2Eab%2Eio", same: false },
+  { title: "a host alone whose end is a held host", text: "https://invoice.example/i/%E2%82%AC@x." + "co%2Eab%2Eio", opts: {"known":[{"kind":"domain","value":"ab.io"}]}, gone: "x." + "co", now: "https://harbour-advisory.example/i/%E2%82%AC@fernhill-consulting%2Eexample", was: "https://harbour-advisory.example/i/%E2%82%AC@fernhill-consulting.example%2Eab%2Eio", same: false },
+];
+
+describe('round 23', () => {
+  it.each(LINKS_R23)('C2: $title: what 0.6.0 replaced or the leak check looks for is gone, never worse than 0.6.0', ({ text, opts, gone, now, was, same }) => {
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', ...opts });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(true);
+    expect(decodeURIComponent(now).toLowerCase()).not.toContain(gone);
+    if (same) expect(now).toBe(was);
+    roundTrips(r, [text]);
+  });
+
+  it.each([[[]], [['post.example']]])('C2: a long local part that ends in a known mailbox gets a fake for the mailbox and stays about as long (allowed: %j)', (allowDomains) => {
+    const text = `https://invoice.example/i/${'a+'.repeat(128000)}info@post.example`;
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', allowDomains, known: [{ kind: 'email', value: 'info@post.example' }] });
+    // Round 21 gave every `a` a fake word: four and a half times as long.
+    expect((r.texts[0] as string).length).toBeLessThan(1.1 * text.length);
+    expect(r.texts[0]).not.toContain('info@post.example');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
+  it('C49: the matches of a pattern without the g flag are refused, not read forever', () => {
+    expect(() => [...matches(/a/, 'aa')]).toThrow(TypeError);
+  });
+
+  timed('a long local part that ends in a known mailbox takes time linear in its length', () => {
+    const known: KnownValue[] = [{ kind: 'email', value: 'info@post.example' }];
+    expectLinear('`a+` repeated before a known mailbox', (n) => blind([`https://invoice.example/i/${'a+'.repeat(n)}info@post.example`], { seed: 'review', replaceWith: 'fake', known }), 16000);
+  });
+
+  timed('the known-address check in a link costs the same however many known addresses are at other hosts', () => {
+    const text = `https://invoice.example/i/${'info%40post.example/'.repeat(4000)}`;
+    const known = (n: number): KnownValue[] => Array.from({ length: n }, (_, i) => ({ kind: 'email', value: `cust${i}@mail.example` }));
+    // Round 21 compared every link address with every known address: four times the known list took over twice as long.
+    expectLinear('4,000 link addresses beside a known list of unrelated addresses', (n) => blind([text], { seed: 'review', replaceWith: 'fake', known: known(n) }), 1000, 4, 2);
   });
 });

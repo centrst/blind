@@ -7,6 +7,8 @@
  * too, and `re` is left at the start when the loop ends.
  */
 export function* matches(re: RegExp, text: string): Generator<RegExpExecArray> {
+  // Without `g`, `exec` would find the first match again and again: refused, as `matchAll` refuses it.
+  if (!re.global) throw new TypeError('matches: the pattern must have the g flag');
   const wide = /[uv]/.test(re.flags);
   let at = 0;
   try {
