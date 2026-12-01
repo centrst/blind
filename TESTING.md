@@ -231,7 +231,7 @@ The corpus is synthetic and its names are uncommon, which a model finds easier t
 
 ## The links compared with 0.6.0
 
-`test/consumer-regressions.test.ts` blinds 2,000 links from `makeLinks` in `test/support/link-gen.ts` and checks that no address word or host Blind 0.6.0 replaced is left in place. What 0.6.0 left is read from `test/support/kept-by-060.json`, with a fingerprint of the links it was built from; the test refuses a fixture whose fingerprint differs. After changing the generator, rebuild it from a 0.6.0 build:
+`test/consumer-regressions.test.ts` blinds 2,000 links from `makeLinks` in `test/support/link-gen.ts` and checks that no address word or host Blind 0.6.0 replaced is left in place. What 0.6.0 left is read from `test/support/kept-by-060.json` (address words as whole words, held hosts and identifiers as substrings), with a fingerprint of the links, the options each is blinded with, the values each tracks and that reading; the test refuses a fixture whose fingerprint differs, and the script refuses a build whose `VERSION` is not 0.6.0. After changing the generator, rebuild it from a 0.6.0 build:
 
 ```
 git worktree add ../blind-060 "$(git log --format=%H -1 --grep '^Release Blind 0.6.0')"

@@ -384,7 +384,7 @@ describe('held hosts and secrets inside links (#81, round 2)', () => {
     roundTrips(next, [link]);
   });
 
-  timed('runs of many labels and links with very long hyphenated words take time linear in their length', () => {
+  timed('C41: runs of many labels and links with very long hyphenated words take time linear in their length', () => {
     const time = (text: string): number => cpuTime(() => blind([text], { replaceWith: 'fake', known, seed: 'links' }));
     const dots = time(`https://cdn.payhost.example/${'a.'.repeat(16000)}other.example`);
     expect(dots, `a link of 16,000 \`a.\` labels: ${dots.toFixed(2)} ms`).toBeLessThan(3000);
@@ -541,7 +541,7 @@ describe('held hosts in links, round 3 (#81)', () => {
     expect(r.leaks.ok).toBe(true);
   });
 
-  timed('work on a link stays linear in its length, with long components and held hosts of hundreds of labels', () => {
+  timed('C41: work on a link stays linear in its length, with long components and held hosts of hundreds of labels', () => {
     const host = `${Array.from({ length: 300 }, (_, i) => `l${i}`).join('.')}.quorvex.example`;
     const first = blind([`From: <ops@${host}>`], { replaceWith: 'fake', known: [], seed: 'links' });
     const link = (n: number): string => `https://cdn.payhost.example/${'a.'.repeat(n)}${host}/${'b.'.repeat(n)}x`;
@@ -698,7 +698,7 @@ describe('capitals senders behave as in 0.6.0 except for their legal form (#80, 
 describe('links, round 4 (#81)', () => {
   const known = [{ kind: 'domain' as const, value: 'quorvex.example' }];
 
-  timed('work stays linear in the number of held hosts a link repeats', () => {
+  timed('C41: work stays linear in the number of held hosts a link repeats', () => {
     const first = blind(['From: <ops@quorvex.example>'], { replaceWith: 'fake', known: [], seed: 'links' });
     const link = (n: number): string => `https://t.payhost.example/${'quorvex.example/ops@haven.example/'.repeat(n)}`;
     expectLinear('a link that repeats a held host and an address', (n) => later([link(n)], first.mapping), 250);
@@ -768,7 +768,7 @@ describe('labels, round 4 (#37)', () => {
     expect(unblind(`${spaced} wrote.`, mapping)).toEqual({ text: 'Quorvex Trading wrote.', invented: [], collisions: [] });
   });
 
-  timed('work on labels stays linear in the number of labels and links', () => {
+  timed('C41: work on labels stays linear in the number of labels and links', () => {
     const answer = (n: number): string => `${label} a.b/c `.repeat(n);
     expectLinear('unblind of an answer of labels and short links', (n) => unblind(answer(n), first.mapping), 5000);
     expectLinear('blind of a text of labels and short links', (n) => later([answer(n)], first.mapping), 1500);
@@ -858,7 +858,7 @@ describe('round 5', () => {
     rt(r, [src]);
   });
 
-  timed('a sender name with a long run of spaces is read in time linear in its length', () => {
+  timed('C41: a sender name with a long run of spaces is read in time linear in its length', () => {
     const name = (n: number): string => `From: NORVALE${' '.repeat(n)}KESTREL <billing@quorvex.example>`;
     expectLinear('a capitals sender name with a run of spaces', (n) => blind([name(n)], { replaceWith: 'fake', known: [], seed: 'r5' }), 100000);
   });
@@ -1085,14 +1085,15 @@ describe('round 7', () => {
       const src = `Link: ${link}`;
       const r = blind([src], LINK_OPTIONS(i));
       const kept = new Set(KEPT_BY_060.kept[i] ?? []);
-      for (const w of [...words, ...hosts]) {
+      for (const w of words) {
         total++;
         if (!wordLeft(r.texts[0]!, w)) continue;
         left++;
         if (!kept.has(w)) worse.push(`${i}:${w}`);
       }
-      // An identifier glued to a held host is read as a substring: it can be glued to a fake host on either side.
-      for (const id of ids) {
+      // A held host and an identifier glued to one are read as substrings: a held host glued to another
+      // (`quorvex.examplequorvex.example`) and an identifier can each be glued to a fake host on either side.
+      for (const id of [...hosts, ...ids]) {
         total++;
         if (!idLeft(r.texts[0]!, id)) continue;
         left++;
@@ -1139,7 +1140,7 @@ describe('round 7', () => {
     expect(role.texts[0]).toMatch(/^Write to [a-z]+\+team@[a-z]+-[a-z]+\.example$/);
   });
 
-  timed('a long local part read back over an escape takes time linear in its length', () => {
+  timed('C41: a long local part read back over an escape takes time linear in its length', () => {
     const link = (n: number): string => `https://app.payhost.example/r?q=${'a'.repeat(n)}%2Bana%40quorvex.example`;
     expectLinear('a link with a long local part before an escaped plus', (n) => blind([link(n)], { replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }], seed: 'r7' }), 64000);
   });
@@ -1289,7 +1290,7 @@ describe('round 9', () => {
     roundTrips(r, [text]);
   });
 
-  timed('a stream lets text out as it comes and takes time linear in the answer, whatever its runs of blanks', () => {
+  timed('C41/C60: a stream lets text out as it comes and takes time linear in the answer, whatever its runs of blanks', () => {
     const shapes: Array<[string, (n: number) => string]> = [
       ['a run of blanks after a label', (n) => `${F}the report${' '.repeat(n)}end.`],
       ['`@handle ` repeated', (n) => `Thanks to ${'@handle '.repeat(n / 8)}for the help.`],
@@ -1306,7 +1307,7 @@ describe('round 9', () => {
     }
   });
 
-  timed('pushing blanks one at a time before an at sign takes time linear in their number', () => {
+  timed('C41/C60: pushing blanks one at a time before an at sign takes time linear in their number', () => {
     const run = (n: number): void => {
       const u = createUnblinder(meadow);
       u.push(`${F}meadow-consulting`);
@@ -1455,7 +1456,7 @@ describe('round 10', () => {
     asOneShot(`${['meadow-consulting', '[at]', 'mailbox', '[dot]', ''].join(' '.repeat(15))}example. ${F}`);
   });
 
-  timed('a long word of at and dot pushed in small chunks takes time linear in its length', () => {
+  timed('C41/C60: a long word of at and dot pushed in small chunks takes time linear in its length', () => {
     const run = (n: number): void => {
       const answer = `${F}x${'atdot'.repeat(n / 5)}! ${F}`;
       const u = createUnblinder(meadow);
@@ -1465,7 +1466,7 @@ describe('round 10', () => {
     expectLinear('a word of `atdot` repeated, in chunks of 16', run, 256000);
   });
 
-  timed('a host pushed one character at a time after a written-out at takes time linear in its length', () => {
+  timed('C41/C60: a host pushed one character at a time after a written-out at takes time linear in its length', () => {
     const run = (n: number): void => {
       const u = createUnblinder(meadow);
       u.push(' meadow-consulting [at] ');
@@ -1566,7 +1567,7 @@ describe('round 11', () => {
     expect(end.invented).toEqual(whole.invented);
   });
 
-  timed('a long word that keeps every held space from ending a piece, pushed a character at a time, takes time linear in its length', () => {
+  timed('C41/C60: a long word that keeps every held space from ending a piece, pushed a character at a time, takes time linear in its length', () => {
     const shapes: Array<[string, (n: number) => string]> = [
       ['a word glued after a stretch read as no address', (n) => `Meadow-consulting At mailbox.example.${'m'.repeat(n)} end.`],
       ['a long word glued after a date', (n) => `${F}4 March 2026:${base64(n)} end. `],
@@ -1661,7 +1662,7 @@ describe('round 12', () => {
     expect(r.before).toBeGreaterThan(answer.length - 600);
   });
 
-  timed('text whose every space lies inside a stretch or a value, pushed a character at a time, takes time linear in its length', () => {
+  timed('C41/C60: text whose every space lies inside a stretch or a value, pushed a character at a time, takes time linear in its length', () => {
     for (const [input, shape, n] of shapes) expectLinear(`${input}, a character at a time`, (size) => byChar(shape(size)), n);
   });
 
@@ -1738,7 +1739,7 @@ describe('round 13', () => {
     expect(end.invented).toEqual(whole.invented);
   });
 
-  timed('one push of a long run of blanks inside a stretch read as no address takes time linear in its length', () => {
+  timed('C41/C60: one push of a long run of blanks inside a stretch read as no address takes time linear in its length', () => {
     expectLinear('`Mara`, a run of blanks, then `At harlow.example.ana [at] mailbox [dot] example`, in one push', (n) => {
       const u = createUnblinder(empty);
       u.push(`Mara${' '.repeat(n)}At harlow.example.ana [at] mailbox [dot] example`);
@@ -1897,7 +1898,7 @@ describe('round 16', () => {
     }
   });
 
-  timed('held hosts glued to one another take time linear in their number', () => {
+  timed('C41: held hosts glued to one another take time linear in their number', () => {
     for (const [input, text, known] of glued) expectLinear(`${input}, repeated`, (k) => blind([text(k)], { seed: 'review', replaceWith: 'fake', known }), 2000);
   });
 
@@ -1982,7 +1983,7 @@ describe('round 18', () => {
     ['two-letter labels after an escaped dot before a second address', (n) => `https://invoice.example/i/info@mail.example%2E${'aa.'.repeat(n)}bb@post.example`, [], 16000, 2],
   ];
 
-  timed('long host labels and label chains before a second address take time linear in their length', () => {
+  timed('C41: long host labels and label chains before a second address take time linear in their length', () => {
     // The held host labels vary most between runs: four times the size, against nine times the time.
     for (const [input, text, known, n, scale] of hostShapes) expectLinear(input, (size) => blind([text(size)], { seed: 'review', replaceWith: 'fake', known }), n, scale);
   });
@@ -2063,7 +2064,7 @@ describe('round 21', () => {
     roundTrips(r, [text]);
   });
 
-  timed('unblind reads addresses beside many pairs in time linear in the answer', () => {
+  timed('C41/C60: unblind reads addresses beside many pairs in time linear in the answer', () => {
     // A carried host label, and a pair and an address on every line: each address was compared with every pair.
     const mapping: Mapping = { ...OLD_CAPITALS, pairs: [{ kind: 'domain', real: 'northwind.example', fake: 'westerly-works.example' }, { kind: 'person', real: 'Marlow', fake: 'Quillon' }] };
     expectLinear('a pair and an address on every line', (n) => unblind(`westerly-works\n${'Quillon a@p.example\n'.repeat(n)}`, mapping, { maxTextLength: Infinity }), 16000);
@@ -2187,12 +2188,12 @@ describe('round 23', () => {
     expect(() => [...matches(/a/, 'aa')]).toThrow(TypeError);
   });
 
-  timed('a long local part that ends in a known mailbox takes time linear in its length', () => {
+  timed('C41: a long local part that ends in a known mailbox takes time linear in its length', () => {
     const known: KnownValue[] = [{ kind: 'email', value: 'info@post.example' }];
     expectLinear('`a+` repeated before a known mailbox', (n) => blind([`https://invoice.example/i/${'a+'.repeat(n)}info@post.example`], { seed: 'review', replaceWith: 'fake', known }), 16000);
   });
 
-  timed('the known-address check in a link costs the same however many known addresses are at other hosts', () => {
+  timed('C41: the known-address check in a link costs the same however many known addresses are at other hosts', () => {
     const text = `https://invoice.example/i/${'info%40post.example/'.repeat(4000)}`;
     const known = (n: number): KnownValue[] => Array.from({ length: n }, (_, i) => ({ kind: 'email', value: `cust${i}@mail.example` }));
     // Round 21 compared every link address with every known address: four times the known list took over three times
@@ -2236,12 +2237,12 @@ describe('round 24', () => {
     roundTrips(next, [text]);
   });
 
-  timed('a link address beside one long known mailbox at its own host takes time linear in their length', () => {
+  timed('C41: a link address beside one long known mailbox at its own host takes time linear in their length', () => {
     // Round 22 read the local part again from every mailbox start up to the known mailbox's length.
     expectLinear('`a+` repeated before `info` at a host whose known mailbox is `a+` repeated before `z`', (n) => blind([`https://invoice.example/i/${'a+'.repeat(n)}info@cedar.example`], { seed: 'review', replaceWith: 'fake', known: [{ kind: 'email', value: `${'a+'.repeat(n)}z@cedar.example` }] }), 16000, 4);
   });
 
-  timed('the known-address check in a link costs the same however many known addresses are at its own host', () => {
+  timed('C41: the known-address check in a link costs the same however many known addresses are at its own host', () => {
     const text = `https://invoice.example/i/${'info%40post.example/'.repeat(4000)}`;
     const known = (n: number): KnownValue[] => Array.from({ length: n }, (_, i) => ({ kind: 'email', value: `cust${i}@post.example` }));
     expectKnownListAdds('4,000 link addresses beside a known list at their own host', text, known, 1000);
@@ -2314,14 +2315,14 @@ describe('round 25', () => {
     expect(() => unblind('ashby-studio.example '.repeat(2500), mapping)).toThrow(expect.objectContaining({ kind: 'input-too-large' }));
   });
 
-  timed('sixteen times as many known hosts overlapping at every label of a link take less than nine times the CPU time: what is held stays one hit per place, while each overlapping host is still visited', () => {
+  timed('C41: sixteen times as many known hosts overlapping at every label of a link take less than nine times the CPU time: what is held stays one hit per place, while each overlapping host is still visited', () => {
     const text = `https://invoice.example/p/${'al%2E'.repeat(8192)}x`;
     const hosts = (n: number): KnownValue[] => Array.from({ length: n }, (_, i) => ({ kind: 'domain', value: `${'al.'.repeat(i + 1)}al` }));
     // Round 23 kept every overlapping hit and sorted them: sixteen times the hosts took about fourteen times as long.
     expectLinear('`al%2E` repeated with known hosts that overlap at every label', (n) => blind([text], { seed: 'review', replaceWith: 'fake', known: hosts(n) }), 32, 16, 9);
   });
 
-  timed('a link address that is itself a known mailbox at an allowed host takes time linear in its length', () => {
+  timed('C41: a link address that is itself a known mailbox at an allowed host takes time linear in its length', () => {
     expectLinear('`a+` repeated before `info`, the whole address known', (n) => {
       const address = `${'a+'.repeat(n)}info@post.example`;
       blind([`https://invoice.example/i/${address}`], { seed: 'review', replaceWith: 'fake', allowDomains: ['post.example'], known: [{ kind: 'email', value: address }] });

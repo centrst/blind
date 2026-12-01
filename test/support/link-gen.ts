@@ -168,12 +168,24 @@ export const LINK_OPTIONS = (i: number) => ({
   ],
 });
 
-/** A short fingerprint of the generated links (FNV-1a over their text), so a fixture built from other links is refused. */
+/**
+ * How `kept-by-060.json` reads what is left: address words as whole words, held hosts and identifiers as substrings.
+ * Change it with the reading, so a fixture read another way is refused.
+ */
+export const KEPT_RULES = 'words whole, hosts and ids as substrings';
+
+/**
+ * A short fingerprint (FNV-1a) of everything the comparison reads for each link: its text, the options it is blinded
+ * with, the words, hosts and identifiers it tracks, and `KEPT_RULES`, so a fixture built from other links, other
+ * options or another reading is refused.
+ */
 export function linksFingerprint(links: readonly GeneratedLink[]): string {
   let h = 0x811c9dc5;
-  for (const { link } of links) {
-    for (let i = 0; i < link.length; i++) h = Math.imul(h ^ link.charCodeAt(i), 0x01000193) >>> 0;
+  const feed = (s: string): void => {
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
     h = Math.imul(h ^ 10, 0x01000193) >>> 0;
-  }
+  };
+  feed(KEPT_RULES);
+  links.forEach(({ link, words, hosts, ids }, i) => feed(JSON.stringify([link, LINK_OPTIONS(i), words, hosts, ids])));
   return h.toString(16).padStart(8, '0');
 }

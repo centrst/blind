@@ -231,8 +231,9 @@ export interface BlindResult {
   /**
    * Pairs of the new mapping that share a fake with an earlier pair, as `unblind` reports them, in
    * `placeholder` mode pairs whose placeholder is also written as a literal in an input text, and domain pairs
-   * whose host label an input text writes in a form `unblind` gives back or as part of another host. Empty when
-   * every value round trips.
+   * whose host label an input text writes in a form `unblind` gives back or as part of another host. These last
+   * warn that a bare label is ambiguous; they do not mean a value failed to round trip. Empty when no pair shares a
+   * fake and no input text writes such a label.
    */
   collisions: Collision[];
 }

@@ -428,7 +428,7 @@ function rewrite(text: string, prep: Prepared, invented: string[], found = candi
       }
     }
     if (rep === null) continue;
-    out = longer(out, text.slice(at, s.start) + rep);
+    out = longer(longer(out, text.slice(at, s.start)), rep);
     at = s.end;
   }
   return longer(out, text.slice(at, end));
