@@ -879,32 +879,51 @@ export class Surrogates {
      * whose local part it would take (`zenmail.test%2E%41nfo%2B%40harlow.example`). `wh` is the host as written when
      * it reaches past 0.6.0's reading.
      */
-    const readHost = (from: number, end060: number): { end: number; dom: string; wh?: string } => {
-      // The labels after 0.6.0's reading, each after a dot written or escaped, as `[start, end]`.
+    const readHost = (from: number, end060: number): { end: number; dom: string; wh?: string; full?: string } => {
+      // The labels after 0.6.0's reading, as `[start, end]`: its last label read on over escapes of letters, digits and
+      // hyphens (`post.example%78`, which 0.6.0 stopped at), then each label after a dot written or escaped.
       const labels: Array<[number, number]> = [];
-      for (let pos = end060; ; ) {
-        HOST_DOT.lastIndex = pos;
-        if (!HOST_DOT.test(s)) break;
-        const a = HOST_DOT.lastIndex;
+      const label = (a: number, from060: number): number => {
         HOST_LABEL.lastIndex = a;
-        if (!HOST_LABEL.test(s)) break;
+        if (!HOST_LABEL.test(s)) return a;
         // A label never ends in a hyphen (`ex%61mple-@`): one there is the text's, after the host.
         let e = HOST_LABEL.lastIndex;
         while (e > a && (s[e - 1] === '-' || (e - 3 >= a && /^%2[Dd]$/.test(s.slice(e - 3, e))))) e -= s[e - 1] === '-' ? 1 : 3;
-        if (e > a) labels.push([a, e]);
-        if (e === a || e < HOST_LABEL.lastIndex) break;
+        if (e > a) labels.push([from060, e]);
+        return e < HOST_LABEL.lastIndex ? -1 : e;
+      };
+      let pos = end060;
+      if (s[end060] === '%') pos = label(end060, from + s.slice(from, end060).lastIndexOf('.') + 1);
+      while (pos > 0) {
+        HOST_DOT.lastIndex = pos;
+        if (!HOST_DOT.test(s)) break;
+        const a = HOST_DOT.lastIndex;
+        const e = label(a, a);
+        if (e === a) break;
         pos = e;
+      }
+      if (!labels.length) return { end: end060, dom: s.slice(from, end060) };
+      // Whether an address is read right after the labels, whose local part they would start
+      // (`zenmail.test%2E%41nfo%2B%40harlow.example`): one scan from the last label decides it for every label, since
+      // the labels and dots between are all local-part characters.
+      LOCAL_THEN_AT.lastIndex = (labels[labels.length - 1] as [number, number])[1];
+      let next = LOCAL_THEN_AT.test(s);
+      if (next) {
+        HOST_AFTER.lastIndex = LOCAL_THEN_AT.lastIndex;
+        next = HOST_AFTER.test(s);
       }
       for (let i = labels.length - 1; i >= 0; i--) {
         const [a, e] = labels[i] as [number, number];
         if (!/^[A-Za-z]{2,}$/.test(decodeLink(s.slice(a, e)).text)) continue;
-        LOCAL_THEN_AT.lastIndex = e;
-        if (LOCAL_THEN_AT.test(s)) {
-          HOST_AFTER.lastIndex = LOCAL_THEN_AT.lastIndex;
-          if (HOST_AFTER.test(s)) continue;
-        }
         const wh = s.slice(from, e);
-        return { end: e, dom: decodeLink(wh).text, wh };
+        const dom = decodeLink(wh).text;
+        // Read shorter where another address follows, or where the longer reading would end in an allowed host that
+        // 0.6.0's own reading is not (`harlow.example%2Egmail.com`), so a private host is never kept as an allowed one;
+        // the known-address check still sees the whole host (`full`).
+        if (next || (!this.opts.isAllowedHost(s.slice(from, end060).toLowerCase()) && this.opts.isAllowedHost(dom.toLowerCase()))) {
+          return { end: end060, dom: s.slice(from, end060), full: dom };
+        }
+        return { end: e, dom, wh };
       }
       return { end: end060, dom: s.slice(from, end060) };
     };
@@ -923,7 +942,7 @@ export class Surrogates {
     let floor = 0;
     const address = (start: number, local: string, sign: string, written060: string): number => {
       const at = start + local.length;
-      const { end, dom, wh } = readHost(at + sign.length, at + sign.length + written060.length);
+      const { end, dom, wh, full } = readHost(at + sign.length, at + sign.length + written060.length);
       // The escapes of local-part characters right before it, and what lies between them, are its own.
       let first = start >= 3 && ANY_ESCAPE.test(s.slice(start - 3, start)) ? Surrogates.localStart(s, start, floor) : start;
       // Hits come in order, as do addresses: skip the hits that end before this address.
@@ -942,7 +961,7 @@ export class Surrogates {
       if (opens && /[A-Za-z0-9]/.test(s.slice(from, at))) first = from;
       else for (const k of inLocal) dropped.add(k);
       const written = s.slice(first, at);
-      pieces.push({ start: first, end, rep: () => this.linkAddress(written, sign, dom, lang, wh), at, sign, dom, wh });
+      pieces.push({ start: first, end, rep: () => this.linkAddress(written, sign, dom, lang, wh, full), at, sign, dom, wh });
       floor = end;
       return end;
     };
@@ -991,7 +1010,7 @@ export class Surrogates {
     for (const [start, local, sign, host060] of this.oldAddresses(s, 0, s.length)) {
       const at = start + local.length;
       // The host is read whole across escaped dots, as for an address found above.
-      const { end, dom: host, wh } = readHost(at + sign.length, at + sign.length + host060.length);
+      const { end, dom: host, wh, full } = readHost(at + sign.length, at + sign.length + host060.length);
       // A piece that covers the start of the local part (`cedar.example@thirdhost.example_belen.ortega@...`, read as
       // one address above) leaves the rest of it: the address starts after that piece. Pieces come in order.
       while (next < pieces.length && (pieces[next] as Piece).end <= start) next++;
@@ -1020,7 +1039,7 @@ export class Surrogates {
         hostOf060(at, end, sign, host, wh);
       } else if (free(first, end)) {
         // The same reading as an address found above, the known-address check included.
-        fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang, wh), dom: host, wh });
+        fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang, wh, full), dom: host, wh });
       } else if (free(first, at)) {
         fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.noHeldHost(this.localFake(decodeLocal(written), lang), lang)) });
         // Its host went into the local part of an address read above (`dana%61@team.example-belen@...`).
@@ -1109,7 +1128,10 @@ export class Surrogates {
     pieces.forEach((p, i) => {
       if (p.dom === undefined) return;
       GLUED.lastIndex = p.end;
-      const token = (/[A-Za-z0-9]*$/.exec(p.dom)?.[0] ?? '') + (GLUED.exec(s)?.[0] ?? '');
+      // The host's last letters and digits, read back from its end: a pattern anchored at the end would try every place.
+      let last = p.dom.length;
+      while (last > 0 && /[A-Za-z0-9]/.test(p.dom[last - 1] as string)) last--;
+      const token = p.dom.slice(last) + (GLUED.exec(s)?.[0] ?? '');
       if (token.length < 6 || !this.scrambled(token)) return;
       const limit = (pieces[i + 1] as Piece | undefined)?.start ?? s.length;
       let stop = p.end;
@@ -1167,12 +1189,15 @@ export class Surrogates {
    * An address the leak check looks for (`heldEmails`) is never kept as it
    * stands, a role mailbox at a public provider included.
    */
-  private linkAddress(written: string, sign: string, dom: string, lang: Lang, writtenHost?: string): string {
+  private linkAddress(written: string, sign: string, dom: string, lang: Lang, writtenHost?: string, fullHost?: string): string {
     const local = decodeLocal(written);
     let fake = this.address(local, sign, dom, lang);
     let fakeLocal = fake.slice(0, fake.lastIndexOf(sign));
-    // The leak check reads the address without the separators before its first letter or digit (`-team@`).
-    if (fakeLocal === local && this.opts.heldEmails?.has(`${local.replace(/^[^A-Za-z0-9]+/, '')}@${dom}`.toLowerCase())) {
+    // The leak check reads the address without the separators before its first letter or digit (`-team@`). Where the
+    // host was read shorter than it might go (`yahoo.com%2Emx@other.example`), the longer reading counts too.
+    const bare = local.replace(/^[^A-Za-z0-9]+/, '');
+    const known = (host: string | undefined): boolean => host !== undefined && (this.opts.heldEmails?.has(`${bare}@${host}`.toLowerCase()) ?? false);
+    if (fakeLocal === local && (known(dom) || known(fullHost))) {
       fakeLocal = local.replace(/\p{L}[\p{L}\p{M}]*|\d+/gu, (run) => (/\d/.test(run) ? this.digitsLike(run, false) : this.localWord(run.toLowerCase(), lang)));
       const host = this.opts.isAllowedHost(dom.toLowerCase()) ? (N.unownableMailbox(fakeLocal, dom) ? dom : this.providerHost(dom)) : this.domain(dom, lang);
       fake = `${fakeLocal}${sign}${host}`;

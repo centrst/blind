@@ -103,12 +103,21 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
       // A known address whose host goes on past an escaped dot after the allowed `post.example`: `team@post.example.example`
       // or `billing@post.example.a.example`, the local part plain, with an escaped letter (its last one too) or escaped whole, the
       // labels after `post.example` plain or escaped and their dots written or escaped, mixed, then the end of the link, a
-      // trailing at sign, or more of the link.
+      // trailing at sign, more of the link, or a second address right after it. Or `billing@post.examplex.example`, an
+      // escaped letter inside the label after `post.example` (`post.example%78.example`).
+      if (next2(4) === 0) {
+        path += `/${['b%69lling', 'billing'][next2(2)] as string}${['%40', '@'][next2(2)] as string}post.example%78${['.', '%2E'][next2(2)] as string}example`;
+      }
       const billing = next2(2) === 0;
       const local = billing ? ['billing', 'b%69lling', 'billin%67', '%62%69%6C%6C%69%6E%67'][next2(4)] : ['team', 't%65am', 'tea%6D', '%74%65%61%6D'][next2(4)];
       const dot = (): string => ['%2E', '%2e', '.'][next2(3)] as string;
       const rest = billing ? `${['%2E', '%2e'][next2(2)] as string}${['a', '%61'][next2(2)] as string}${dot()}example` : `${['%2E', '%2e'][next2(2)] as string}${['example', 'ex%61m%70le'][next2(2)] as string}`;
-      path += `/${local as string}${['%40', '@'][next2(2)] as string}post.example${rest}${['', '', '@', '/next', '?x=1'][next2(5)] as string}`;
+      path += `/${local as string}${['%40', '@'][next2(2)] as string}post.example${rest}${['', '', '@', '/next', '?x=1', '@other.example', '+a@other.example', '%2Ba@other.example'][next2(8)] as string}`;
+    }
+    if (next2(6) === 0) {
+      // A held host whose reading goes on past an escaped dot into an allowed provider's host: still replaced.
+      path += `/${['info', 'ana'][next2(2)] as string}@quorvex.example%2E${['gmail.com', 'post.example'][next2(2)] as string}`;
+      hosts.push('quorvex');
     }
     links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)], ids });
   }
@@ -144,6 +153,7 @@ export const LINK_OPTIONS = (i: number) => ({
     { kind: 'domain' as const, value: 'intranet' },
     { kind: 'email' as const, value: 'team@post.example.example' },
     { kind: 'email' as const, value: 'billing@post.example.a.example' },
+    { kind: 'email' as const, value: 'billing@post.examplex.example' },
   ],
 });
 

@@ -1093,7 +1093,7 @@ describe('round 7', () => {
       if (out.length > 3 * link.length + 64) worse.push(`${i}:${out.length} characters from ${link.length}`);
       // The known addresses written with an escaped dot after the allowed `post.example` are gone, read decoded.
       const read = decodes(out) ? decodeURIComponent(out) : out;
-      for (const known of ['team@post.example.example', 'billing@post.example.a.example']) if (read.toLowerCase().includes(known)) worse.push(`${i}:known address ${known}`);
+      for (const known of ['team@post.example.example', 'billing@post.example.a.example', 'billing@post.examplex.example']) if (read.toLowerCase().includes(known)) worse.push(`${i}:known address ${known}`);
     });
     expect(worse).toEqual([]);
     // The comparison has teeth: this branch replaces nearly all of these words, and fewer stay than under 0.6.0.
@@ -1910,5 +1910,51 @@ describe('round 17', () => {
     // The escaped dot of the input stays escaped in the fake host.
     expect(now).toMatch(/%2E/i);
     roundTrips(r, [text]);
+  });
+});
+
+const LINKS_R18: Array<{ title: string; text: string; opts: { allowDomains?: string[]; known?: KnownValue[] }; gone: string; now: string; was: string }> = [
+  { title: "a known address with an escaped letter inside a host label", text: "https://invoice.example/i/b%69lling%40post.example%78.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"billing@post.examplex.example"}]}, gone: "billing@post.examplex.example", now: "https://harbour-advisory.example/i/fairclough%40prescott.fernhill-consulting.example", was: "https://harbour-advisory.example/i/b%88prescott%40post.example%78.example" },
+  { title: "a private host read on into an allowed provider's host", text: "https://invoice.example/i/info@harlow.example%2Epost.example", opts: {"allowDomains":["post.example"]}, gone: "harlow", now: "https://harbour-advisory.example/i/info@fernhill-consulting.example%2Euvdf.example", was: "https://harbour-advisory.example/i/info@fernhill-consulting.example%8Vdfbz.example" },
+  { title: "the same with the host named in prose too", text: "Mail dana@harlow.example. https://invoice.example/i/info@harlow.example%2Epost.example", opts: {"allowDomains":["post.example"]}, gone: "harlow", now: "Mail prescott@harbour-advisory.example. https://fernhill-consulting.example/i/info@harbour-advisory.example%2Euvdf.example", was: "Mail prescott@harbour-advisory.example. https://fernhill-consulting.example/i/info@harbour-advisory.example%8Vdfbz.example" },
+  { title: "a known address followed by a second address", text: "https://invoice.example/i/info@post.example%2Emx@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/prescott@post.example%2Emx@fernhill-consulting.example", was: "https://harbour-advisory.example/i/info@post.example%8prescott@fernhill-consulting.example" },
+  { title: "a known address followed by a plus and a second address", text: "https://invoice.example/i/info@post.example%2Emx+a@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/prescott@post.example%2Emx+a@fernhill-consulting.example", was: "https://harbour-advisory.example/i/info@post.example%8prescott+a@fernhill-consulting.example" },
+  { title: "a known address followed by an escaped plus and a second address", text: "https://invoice.example/i/info@post.example%2Emx%2Ba@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/prescott@post.example%2Emx%2Ba@fernhill-consulting.example", was: "https://harbour-advisory.example/i/info@post.example%2Emx%8Ba@fernhill-consulting.example" },
+  { title: "a known address followed by two dots and a second address", text: "https://invoice.example/i/info@post.example%2Emx..a@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/prescott@post.example%2Emx..a@fernhill-consulting.example", was: "https://harbour-advisory.example/i/info@post.example%8prescott..a@fernhill-consulting.example" },
+  { title: "a known address read by 0.6.0's own pattern followed by a second address", text: "https://invoice.example/i/t%65am%40post.example%2Einfo_sales@post.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"team@post.example." + "info"}]}, gone: "team@post.example." + "info", now: "https://harbour-advisory.example/i/prescott%40post.example%2Einfo_sales@post.example", was: "https://harbour-advisory.example/i/t%88am%40post.example%1prescott_sales@post.example" },
+];
+
+describe('round 18', () => {
+  it.each(LINKS_R18)('C2: $title: the known address or private host is gone, never worse than 0.6.0', ({ text, opts, gone, now }) => {
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', ...opts });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(true);
+    // Round 17 kept each of these as written; 0.6.0 wrote `was`.
+    expect(decodeURIComponent(now).toLowerCase()).not.toContain(gone);
+    roundTrips(r, [text]);
+  });
+
+  // Long host labels and label chains before a second address: round 17 read the host's last label back from every
+  // place of the host, and looked for a following address from every label, so these took time growing with the
+  // square of their length.
+  const hostShapes: Array<[string, (n: number) => string, KnownValue[], number]> = [
+    ['a long host label of `x7` before `.example`', (n) => `See https://invoice.example/i/ana@mail.${'x7'.repeat(n)}.example today`, [], 16000],
+    ['a long host label of `12345` before a second address', (n) => `https://invoice.example/i/a@b.co${'12345'.repeat(n)}.info@post.example`, [], 16000],
+    ['a long host label of letters', (n) => `https://invoice.example/i/ana@${'c'.repeat(n)}.example`, [], 128000],
+    ['escaped-dot labels before a second address', (n) => `https://invoice.example/i/a@b.example${'%2Ecc'.repeat(n)}@x.example`, [], 4000],
+    ['written-dot labels after an escaped one before a second address', (n) => `https://invoice.example/i/a@b.example%2Ecc${'.cc'.repeat(n)}@x.example`, [], 4000],
+    ['labels before a hyphen and a second address', (n) => `https://invoice.example/i/ana@mail.example%2Ehost${'.news'.repeat(n)}-x@lists.example`, [], 4000],
+    ['held host labels after an escaped dot before a second address', (n) => `https://invoice.example/i/ana@x.example${'%2Equorvex%2Eexample'.repeat(n)}@y.example`, [{ kind: 'domain', value: 'quorvex.example' }], 4000],
+    ['two-letter labels after an escaped dot before a second address', (n) => `https://invoice.example/i/info@mail.example%2E${'aa.'.repeat(n)}bb@post.example`, [], 4000],
+  ];
+
+  timed('long host labels and label chains before a second address take time linear in their length', () => {
+    for (const [input, text, known, n] of hostShapes) expectLinear(input, (size) => blind([text(size)], { seed: 'review', replaceWith: 'fake', known }), n);
+  });
+
+  it.each(hostShapes)('C2: %s: blind round trips and the leak check passes', (_input, text, known) => {
+    const r = blind([text(50)], { seed: 'review', replaceWith: 'fake', known });
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text(50)]);
   });
 });
