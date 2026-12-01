@@ -747,6 +747,19 @@ export class Surrogates {
   }
 
   /**
+   * Whether `lead`, a host 0.6.0 read, is the first labels of `host` before
+   * its registrable part (`ab.xy` of `ab.xy.private.example`), where `domain`
+   * would keep the short and common ones, with no held host before that part
+   * (which has `domain` replace each label).
+   */
+  private keepsLead(lead: string, host: string): boolean {
+    const l = lead.toLowerCase();
+    const { prefix } = splitHost(host.toLowerCase().replace(/\.$/, ''));
+    if (prefix !== l && !prefix.startsWith(`${l}.`)) return false;
+    return !(this.opts.heldHosts?.size && (this.heldFinder ??= hostFinder(this.opts.heldHosts))(prefix).length > 0);
+  }
+
+  /**
    * A fake for the whole of `host`, one it alone has, none of its labels kept:
    * for an address host that holds a held host (`x.co.ab.io`), where `domain`
    * would keep the short labels before its registrable part. A host the
@@ -1030,7 +1043,10 @@ export class Surrogates {
         const allowed = this.opts.isAllowedHost(dom.toLowerCase());
         const scrambles = allowed && this.wouldChange(s.slice(end060, e));
         if (next || (!allowed060 && allowed) || scrambles) return as060(dom);
-        return inHost < e ? { end: e, dom, wh, whole: true } : { end: e, dom, wh };
+        // A private host 0.6.0 read and replaced that is the first labels of the longer reading, whose fake could
+        // keep them (`ab.xy` of `ab.xy%2Eprivate.example`), makes the host one of its own too, none of its labels kept.
+        const keeps060 = !allowed060 && this.keepsLead(decodeLink(s.slice(from, end060)).text, dom);
+        return inHost < e || keeps060 ? { end: e, dom, wh, whole: true } : { end: e, dom, wh };
       }
       return as060();
     };

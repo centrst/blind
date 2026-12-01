@@ -2374,3 +2374,21 @@ describe('round 26', () => {
     expect(next.leaks.ok).toBe(false);
   });
 });
+
+describe('round 27', () => {
+  it.each([
+    ['ab.xy', '%2Eprivate.example', 'https://harbour-advisory.example/profile?email=prescott@fernhill-consulting.example'],
+    ['mail.mx', '%2Eprivate.example', 'https://harbour-advisory.example/profile?email=prescott@fernhill-consulting.example'],
+    ['www.xy', '%2Eab%2Eio', 'https://harbour-advisory.example/profile?email=prescott@fernhill-consulting%2Eexample'],
+  ])('C2: a private host 0.6.0 read and replaced, %s, is not kept as the first labels of the longer host read across an escaped dot', (host, tail, out) => {
+    const text = `https://invoice.example/profile?email=kim@${host}${tail}`;
+    const r = blind([text], { seed: 'review', replaceWith: 'fake' });
+    // Round 25 kept its short or common labels (`prescott@ab.xy%2Efernhill-consulting.example`) with leaks.ok true;
+    // 0.6.0 replaced it.
+    expect(r.texts[0]).toBe(out);
+    expect(r.texts[0].toLowerCase()).not.toContain(host);
+    expect(decodeURIComponent(r.texts[0]).toLowerCase()).not.toContain(host);
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+});
