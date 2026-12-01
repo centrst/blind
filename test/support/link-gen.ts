@@ -11,7 +11,8 @@
  * UTF-8 character (`%C3%A9`) or an escaped digit (`%35`), held hosts glued
  * to one another (`quorvex.examplequorvex.example`, the dotless `intranet`
  * repeated), and a known address written with an escaped dot after an
- * allowed host (`t%65am%40post.example%2Eex%61m%70le`),
+ * allowed host (`t%65am%40post.example%2Eex%61m%70le`, `b%69lling@post.example%2Ea.example`)
+ * in several shapes,
  * from fixed sequences, so the same seed gives the same links. Every value is
  * invented and every host is under `.example`. `scripts/kept-by-060.ts`
  * rebuilds `kept-by-060.json` from them.
@@ -99,8 +100,15 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
       hosts.push(glued === 'intranet' ? 'intranet' : 'quorvex');
     }
     if (next2(5) === 0) {
-      // The known address `team@post.example.example`, its host read on past an escaped dot after the allowed `post.example`.
-      path += `/${['team', 't%65am', 'te%61m'][next2(3)] as string}${['%40', '@'][next2(2)] as string}post.example${['%2E', '%2e'][next2(2)] as string}${['example', 'ex%61m%70le'][next2(2)] as string}`;
+      // A known address whose host goes on past an escaped dot after the allowed `post.example`: `team@post.example.example`
+      // or `billing@post.example.a.example`, the local part plain, with an escaped letter (its last one too) or escaped whole, the
+      // labels after `post.example` plain or escaped and their dots written or escaped, mixed, then the end of the link, a
+      // trailing at sign, or more of the link.
+      const billing = next2(2) === 0;
+      const local = billing ? ['billing', 'b%69lling', 'billin%67', '%62%69%6C%6C%69%6E%67'][next2(4)] : ['team', 't%65am', 'tea%6D', '%74%65%61%6D'][next2(4)];
+      const dot = (): string => ['%2E', '%2e', '.'][next2(3)] as string;
+      const rest = billing ? `${['%2E', '%2e'][next2(2)] as string}${['a', '%61'][next2(2)] as string}${dot()}example` : `${['%2E', '%2e'][next2(2)] as string}${['example', 'ex%61m%70le'][next2(2)] as string}`;
+      path += `/${local as string}${['%40', '@'][next2(2)] as string}post.example${rest}${['', '', '@', '/next', '?x=1'][next2(5)] as string}`;
     }
     links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)], ids });
   }
@@ -131,7 +139,12 @@ export const LINK_OPTIONS = (i: number) => ({
   seed: `cmp-${i}`,
   replaceWith: 'fake' as const,
   allowDomains: ['post.example'],
-  known: [{ kind: 'domain' as const, value: 'quorvex.example' }, { kind: 'domain' as const, value: 'intranet' }, { kind: 'email' as const, value: 'team@post.example.example' }],
+  known: [
+    { kind: 'domain' as const, value: 'quorvex.example' },
+    { kind: 'domain' as const, value: 'intranet' },
+    { kind: 'email' as const, value: 'team@post.example.example' },
+    { kind: 'email' as const, value: 'billing@post.example.a.example' },
+  ],
 });
 
 /** A short fingerprint of the generated links (FNV-1a over their text), so a fixture built from other links is refused. */
