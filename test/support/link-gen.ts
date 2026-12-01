@@ -7,6 +7,8 @@
  * `quorvex.exampleab12cd34`), the host written plainly or with escapes
  * (`quo%72vex.example`, `quorvex%2Eexample`), after a separator, glued to
  * what comes before, or right after an address (`ana@host.example12345...`),
+ * with an escape before them now and then: a control character (`%0A`), a
+ * UTF-8 character (`%C3%A9`) or an escaped digit (`%35`),
  * from fixed sequences, so the same seed gives the same links. Every value is
  * invented and every host is under `.example`. `scripts/kept-by-060.ts`
  * rebuilds `kept-by-060.json` from them.
@@ -83,6 +85,7 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
         hosts.push(host.split('.').at(-2) as string);
         path += `/${local}@${host}`;
       }
+      path += ['', '', '', '%0A', '%09', '%7F', '%C3%A9', '%E2%80%9C', '%35'][next2(9)] as string;
       path += next2(2) ? `${id}${held}` : `${held}${id}`;
     }
     links.push({ link: path, words: [...new Set(words)], hosts: [...new Set(hosts)], ids });
@@ -97,10 +100,16 @@ export function wordLeft(out: string, word: string): boolean {
   return re.test(lower) || re.test(lower.replace(/%([0-9a-f]{2})/g, (m: string, h: string) => (parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : m)));
 }
 
-/** Whether the identifier `id` is left anywhere in `out`, as written or with its ASCII escapes decoded, in any letter case. */
+/**
+ * Whether the identifier `id` is left anywhere in `out`, as written or with its ASCII escapes decoded, in any letter
+ * case. An escape's own hex digits are no identifier (`%C3%A9` before `brindle` holds no `9b`): the rest of an escape
+ * is read as a `%` alone.
+ */
 export function idLeft(out: string, id: string): boolean {
   const lower = out.toLowerCase();
-  return lower.includes(id) || lower.replace(/%([0-9a-f]{2})/g, (m: string, h: string) => (parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : m)).includes(id);
+  const written = lower.replace(/%[0-9a-f]{2}/g, '%');
+  const decoded = lower.replace(/%([0-9a-f]{2})/g, (m: string, h: string) => (parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : '%'));
+  return written.includes(id) || decoded.includes(id);
 }
 
 /** The options each generated link is blinded with, the same for 0.6.0 and for this branch. */

@@ -813,7 +813,11 @@ export class Surrogates {
 
   /**
    * A link's path, query or fragment with its private parts replaced. A
-   * percent escape stays as written, so the link still decodes. A secret
+   * percent escape stays as written, so a link that decodes still decodes,
+   * except an escape of a letter or digit inside a scrambled word or
+   * identifier, written as the escape of its new character, and the two
+   * characters after a `%` that starts no escape of a whole character, which
+   * are scrambled with an identifier as 0.6.0 scrambled them. A secret
    * field's value is scrambled as a whole. Addresses get their fakes, and a
    * host the leak check looks for gets its fake host exactly where the leak
    * check would find it in the decoded link (see `heldHosts`).
@@ -916,14 +920,14 @@ export class Surrogates {
      */
     const hostOf060 = (at: number, end: number, sign: string, host: string): void => {
       if (free(at, end)) {
-        fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+        fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang), dom: host });
         return;
       }
       let k = next;
       while (k < pieces.length && (pieces[k] as Piece).start <= at) k++;
       const p = pieces[k];
       if (p?.at === undefined || !(p.start < end && end <= p.at && free(at, p.start))) return;
-      fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang) });
+      fallback.push({ start: at, end, rep: () => sign + this.domain(host, lang), dom: host });
       const { at: pAt, sign: pSign = '@', dom: pDom = '' } = p;
       const rest = s.slice(end, pAt);
       if (/[A-Za-z0-9]/.test(rest)) {
@@ -965,7 +969,7 @@ export class Surrogates {
         hostOf060(at, end, sign, host);
       } else if (free(first, end)) {
         // The same reading as an address found above, the known-address check included.
-        fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang) });
+        fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang), dom: host });
       } else if (free(first, at)) {
         fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.localFake(decodeLocal(written), lang)) });
         // Its host went into the local part of an address read above (`dana%61@team.example-belen@...`).
@@ -988,37 +992,42 @@ export class Surrogates {
       const floor = Math.max(before, reached, f > 0 ? (fallback[f - 1] as Piece).end : 0);
       // Letters or digits glued before the host (`12345quorvex.example`, `ana@host.example12345quorvex.example`) are
       // scrambled where 0.6.0 scrambled the token they made with the host's first label (six letters or digits or
-      // more, a digit among them), reading back no further than the piece before them, and left to the words around
-      // them otherwise. 0.6.0's token took in the two characters after a `%`. An escape of a letter or digit there
-      // (`1234%356quorvex`) is part of the identifier and is written as the escape of its new character; an escape of
-      // any other printable character (`%2Fabcquorvex`), or a double-encoded one (`%2540quorvex`, an at sign), stays as
-      // written and only what follows it is scrambled; after any other `%` (`100%12345quorvex`) the two characters are
-      // the identifier's, as 0.6.0 read them.
+      // more, a digit among them): 0.6.0 read that token back over whatever came before, the two characters after a
+      // `%` included, so the decision does too (`ana@host.example1234q%75orvex` reads `example1234q`). What is
+      // scrambled reads back no further than the piece before, over letters, digits and escapes of them
+      // (`x9y8z%3573019quorvex`), an escaped one written as the escape of its new character. Any other escape before
+      // them stays as written (`%2Fabc`, `Invoice%0A`, `Caf%C3%A9`, the double-encoded `%2540`), so a link that decoded
+      // still decodes; after a `%` that starts no escape of a whole character (`%A912345`, no UTF-8 before it), the
+      // two characters are the identifier's, as 0.6.0 read them.
       let raw = start;
-      while (raw > floor && /[A-Za-z0-9]/.test(s[raw - 1] as string)) raw--;
+      while (raw > 0 && /[A-Za-z0-9]/.test(s[raw - 1] as string)) raw--;
       const token = s.slice(raw, start) + (/^[A-Za-z0-9]*/.exec(s.slice(start, end))?.[0] ?? '');
-      let first = raw;
-      if (raw > floor && ANY_ESCAPE.test(s.slice(raw - 1, raw + 2))) {
-        const printable = (code: number): boolean => code >= 0x20 && code < 0x7f && !/[A-Za-z0-9]/.test(String.fromCharCode(code));
-        const code = parseInt(s.slice(raw, raw + 2), 16);
-        if (/[A-Za-z0-9]/.test(String.fromCharCode(code))) first = raw - 1;
-        else if (printable(code)) {
-          first = raw + 2;
-          if (code === 0x25 && /^[0-9A-Fa-f]{2}/.test(s.slice(first, start)) && printable(parseInt(s.slice(first, first + 2), 16))) first += 2;
+      let first = start;
+      for (;;) {
+        if (first - 3 >= floor && ANY_ESCAPE.test(s.slice(first - 3, first))) {
+          const code = parseInt(s.slice(first - 2, first), 16);
+          if (code < 0x80 && /[A-Za-z0-9]/.test(String.fromCharCode(code))) {
+            first -= 3;
+            continue;
+          }
+          if (code >= 0x80 && !utf8EndingAt(s, first)) first -= 2;
+          else if (code === 0x25 && /^[0-9A-Fa-f]{2}/.test(s.slice(first, start))) {
+            // `%25` and two hex digits: a double-encoded escape, kept whole where it encodes a separator (`%2540`).
+            const next = parseInt(s.slice(first, first + 2), 16);
+            if (next >= 0x20 && next < 0x7f && !/[A-Za-z0-9]/.test(String.fromCharCode(next))) first += 2;
+          }
+          break;
         }
+        if (first > floor && /[A-Za-z0-9]/.test(s[first - 1] as string)) {
+          first--;
+          continue;
+        }
+        break;
       }
-      first = Math.min(first, start);
       const lead = s.slice(first, start);
       const scramble = lead !== '' && token.length >= 6 && this.scrambled(token) && free(first, start);
       if (!scramble) first = start;
-      const head = (): string => {
-        if (!scramble) return '';
-        const dec = decodeLink(lead);
-        const fake = this.digitsLike(dec.text, false);
-        let out = '';
-        for (let i = 0; i < fake.length; i++) out += (dec.end[i] as number) - (dec.start[i] as number) === 3 ? `%${fake.charCodeAt(i).toString(16).toUpperCase()}` : (fake[i] as string);
-        return out;
-      };
+      const head = (): string => (scramble ? this.scrambleWritten(lead) : '');
       // Letters or digits glued after the host (`quorvex.e%78amplebelen`) are scrambled with it, as 0.6.0 scrambled
       // the token they made.
       GLUED.lastIndex = end;
@@ -1034,17 +1043,28 @@ export class Surrogates {
     });
     for (const p of fallback) pieces.push(p);
     pieces.sort((a, b) => a.start - b.start);
-    // Letters or digits glued after an address's host (`ana@host.example3f9a`) are scrambled where 0.6.0 scrambled
-    // the token they made with the host's last label (six letters or digits or more, a digit among them).
+    // Letters or digits glued after an address's host (`ana@host.example3f9a`), with escapes of them
+    // (`55501%399k3`), are scrambled where they make a token of six or more with a digit with the host's last label,
+    // as 0.6.0 read it: that is more than 0.6.0 scrambled, since 0.6.0 often read the address apart from what follows.
+    // The decision reads the whole run, into the next piece if it runs on (`example3f9ab%2Eio` with `ab.io` held);
+    // what is scrambled stops where the next piece starts.
     pieces.forEach((p, i) => {
       if (p.dom === undefined) return;
       GLUED.lastIndex = p.end;
-      const glued = GLUED.exec(s)?.[0] ?? '';
-      const token = (/[A-Za-z0-9]*$/.exec(p.dom)?.[0] ?? '') + glued;
-      if (!glued || p.end + glued.length > ((pieces[i + 1] as Piece | undefined)?.start ?? s.length) || token.length < 6 || !this.scrambled(token)) return;
+      const token = (/[A-Za-z0-9]*$/.exec(p.dom)?.[0] ?? '') + (GLUED.exec(s)?.[0] ?? '');
+      if (token.length < 6 || !this.scrambled(token)) return;
+      const limit = (pieces[i + 1] as Piece | undefined)?.start ?? s.length;
+      let stop = p.end;
+      for (;;) {
+        if (stop + 3 <= limit && ANY_ESCAPE.test(s.slice(stop, stop + 3)) && /[A-Za-z0-9]/.test(String.fromCharCode(parseInt(s.slice(stop + 1, stop + 3), 16)))) stop += 3;
+        else if (stop < limit && /[A-Za-z0-9]/.test(s[stop] as string)) stop++;
+        else break;
+      }
+      if (stop === p.end) return;
+      const run = s.slice(p.end, stop);
       const rep = p.rep;
-      p.end += glued.length;
-      p.rep = () => rep() + this.digitsLike(glued, false);
+      p.end = stop;
+      p.rep = () => rep() + this.scrambleWritten(run);
     });
     let out = '';
     let at = 0;
@@ -1203,6 +1223,18 @@ export class Surrogates {
   private scrambled(tok: string): boolean {
     const opaque = tok.length >= 20 && /[A-Z]/.test(tok) && /[a-z]/.test(tok) && (tok.match(/[a-z][A-Z]/g) ?? []).length >= 3;
     return (/\d/.test(tok) || opaque) && /^[A-Za-z0-9]+$/.test(tok);
+  }
+
+  /**
+   * `run`, letters, digits and escapes of them (`x9y8z%35`), scrambled as one:
+   * each escape written as the escape of its new character.
+   */
+  private scrambleWritten(run: string): string {
+    const dec = decodeLink(run);
+    const fake = this.digitsLike(dec.text, false);
+    let out = '';
+    for (let i = 0; i < fake.length; i++) out += (dec.end[i] as number) - (dec.start[i] as number) === 3 ? `%${fake.charCodeAt(i).toString(16).toUpperCase()}` : (fake[i] as string);
+    return out;
   }
 
   /** One word of a link: scrambled (see `scrambled`), or its fake when it is a mapped name. */

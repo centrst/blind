@@ -1078,6 +1078,16 @@ describe('round 7', () => {
         if (!kept.has(id)) worse.push(`${i}:${id}`);
       }
       if (unblind(r.texts[0]!, r.mapping).text !== src) worse.push(`${i}:round trip`);
+      // A link that decodes still decodes.
+      const decodes = (t: string): boolean => {
+        try {
+          decodeURIComponent(t);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (decodes(link) && !decodes(r.texts[0]!.slice('Link: '.length))) worse.push(`${i}:no longer decodes`);
     });
     expect(worse).toEqual([]);
     // The comparison has teeth: this branch replaces nearly all of these words, and fewer stay than under 0.6.0.
@@ -1732,9 +1742,9 @@ const LINKS_R14: Array<{ title: string; text: string; id: string; now: string; d
   { title: "an identifier between an address and a held host with an escaped vowel", text: "https://invoice.example/u/ana@host.example12345quorv%65x.example", id: "12345", now: "https://harbour-advisory.example/u/prescott@fernhill-consulting.example88120oakridge-accounts.example", decodes: true, was: "https://harbour-advisory.example/u/prescott@fernhill-consulting.example88120zfjlf%65x.example" },
   { title: "an identifier between an encoded address and a held host with an escaped dot", text: "https://invoice.example/u/ana%40quorvex.example12345quorvex%2Eexample", id: "12345", now: "https://harbour-advisory.example/u/prescott%40fernhill-consulting.example88120fernhill-consulting%2Eexample", decodes: true, was: "https://harbour-advisory.example/u/prescott%40fernhill-consulting.example88120zfjlfty%7Pdjnvxqi" },
   { title: "letters after an escaped slash before a held host", text: "https://invoice.example/i/%2Fabcquorvex.example", id: "abc", now: "https://harbour-advisory.example/i/%2Fuvdfernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/%8Vdfbzfjlfty.example" },
-  { title: "digits after a bare percent sign before a held host", text: "https://invoice.example/i/100%12345quorvex.example", id: "12345", now: "https://harbour-advisory.example/i/100%88120fernhill-consulting.example", decodes: false, was: "https://harbour-advisory.example/i/100%88120zfjlfty.example" },
+  { title: "digits after an escape of a control character before a held host", text: "https://invoice.example/i/100%12345quorvex.example", id: "12345", now: "https://harbour-advisory.example/i/100%12881fernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/100%88120zfjlfty.example" },
   { title: "digits after an escaped percent sign before a held host", text: "https://invoice.example/i/x%2512345quorvex.example", id: "12345", now: "https://harbour-advisory.example/i/x%2588120fernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/x%8812092jlftytp.example" },
-  { title: "an escaped digit and digits after more digits before a held host", text: "https://invoice.example/i/1234%356quorvex.example", id: "356", now: "https://harbour-advisory.example/i/1234%388fernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/1234%881fbzfjlf.example" },
+  { title: "an escaped digit and digits after more digits before a held host", text: "https://invoice.example/i/1234%356quorvex.example", id: "356", now: "https://harbour-advisory.example/i/8812%309fernhill-consulting.example", decodes: true, was: "https://harbour-advisory.example/i/1234%881fbzfjlf.example" },
   { title: "an identifier glued after the host of a second chained address", text: "https://invoice.example/i/an%61@host.example" + "ana@host.example3f9a", id: "3f9a", now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example@oakridge-accounts.example8v1f", decodes: true, was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example@host.dfbzfjl2t9t" },
 ];
 
@@ -1745,7 +1755,7 @@ describe('round 14', () => {
     expect(r.leaks.ok).toBe(true);
     // 0.6.0 wrote `was`: the identifier is left only where 0.6.0 left it.
     if (!was.includes(id)) expect(now).not.toContain(id);
-    // A bare `%` before digits (`100%12345`) becomes one before other digits, as 0.6.0 wrote it; every other link decodes.
+    // Each of these links decodes, as its input does.
     let ok = true;
     try {
       decodeURIComponent(now);
@@ -1753,6 +1763,44 @@ describe('round 14', () => {
       ok = false;
     }
     expect(ok).toBe(decodes);
+    roundTrips(r, [text]);
+  });
+});
+
+const LINKS_R15: Array<{ title: string; text: string; known: string[]; ids: string[]; now: string; round14: string; was: string }> = [
+  { title: "a whole UTF-8 character before digits glued to a held host", text: "https://invoice.example/i/%C3%A912345quorvex.example", known: ["quorvex.example"], ids: ["12345"], now: "https://harbour-advisory.example/i/%C3%A988120fernhill-consulting.example", round14: "https://harbour-advisory.example/i/%C3%U812092fernhill-consulting.example", was: "https://harbour-advisory.example/i/%C3%U812092jlftytp.example" },
+  { title: "an escaped line break before a held host", text: "https://invoice.example/share?text=Invoice%0Aquorvex.example", known: ["quorvex.example"], ids: ["quorvex"], now: "https://harbour-advisory.example/share?text=Invoice%0Afernhill-consulting.example", round14: "https://harbour-advisory.example/share?text=Invoice%7Vfernhill-consulting.example", was: "https://harbour-advisory.example/share?text=Invoice%7Vdfbzfjl.example" },
+  { title: "UTF-8 quotation marks around a held host", text: "https://invoice.example/share?text=See%20%E2%80%9Cquorvex.example%E2%80%9D", known: ["quorvex.example"], ids: ["quorvex"], now: "https://harbour-advisory.example/share?text=See%20%E2%80%9Cfernhill-consulting.example%E2%80%9D", round14: "https://harbour-advisory.example/share?text=See%20%E2%80%8Vfernhill-consulting.example%E2%80%9D", was: "https://harbour-advisory.example/share?text=See%20%E2%80%8Vdfbzfjl.example%E2%80%9D" },
+  { title: "a UTF-8 letter glued before a held host", text: "https://invoice.example/share?text=Caf%C3%A9quorvex.example", known: ["quorvex.example"], ids: ["quorvex"], now: "https://harbour-advisory.example/share?text=Caf%C3%A9fernhill-consulting.example", round14: "https://harbour-advisory.example/share?text=Caf%C3%U8fernhill-consulting.example", was: "https://harbour-advisory.example/share?text=Caf%C3%U8dfbzfjl.example" },
+  { title: "an escaped delete character before a held host", text: "https://invoice.example/share?text=Invoice%7Fquorvex.example", known: ["quorvex.example"], ids: ["quorvex"], now: "https://harbour-advisory.example/share?text=Invoice%7Ffernhill-consulting.example", round14: "https://harbour-advisory.example/share?text=Invoice%8Vfernhill-consulting.example", was: "https://harbour-advisory.example/share?text=Invoice%8Vdfbzfjl.example" },
+  { title: "an escaped tab before digits glued to a held host", text: "https://invoice.example/share?text=Invoice%0912345quorvex.example", known: ["quorvex.example"], ids: ["12345"], now: "https://harbour-advisory.example/share?text=Invoice%0988120fernhill-consulting.example", round14: "https://harbour-advisory.example/share?text=Invoice%7812092fernhill-consulting.example", was: "https://harbour-advisory.example/share?text=Invoice%7812092jlftytp.example" },
+  { title: "letters and digits before an escaped digit glued to a held host", text: "https://invoice.example/i/x9y8z%3573019quorvex.example", known: ["quorvex.example"], ids: ["x9y8z","73019"], now: "https://harbour-advisory.example/i/u8d2b%3923427fernhill-consulting.example", round14: "https://harbour-advisory.example/i/x9y8z%3881209fernhill-consulting.example", was: "https://harbour-advisory.example/i/x9y8z%8812092jlftytp.example" },
+  { title: "an escaped digit in the run after an address host", text: "https://invoice.example/i/rosa@gmail.example55501%399k3", known: ["quorvex.example"], ids: ["55501","9k3"], now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example88120%392j4", round14: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example88120%399k3", was: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example55501%399k3" },
+  { title: "a run after a chained address host that runs into a held host", text: "https://invoice.example/i/an%61@host.example" + "ana@host.example3f9ab%2Eio", known: ["ab.io"], ids: ["3f9"], now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example@oakridge-accounts.example8v1ashby-works%2Eexample", round14: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example@oakridge-accounts.example3f9ashby-works%2Eexample", was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example@host.dfbzfjl2t9tp%2Eio" },
+  { title: "digits after a chained address host before a held host with an escaped letter", text: "https://invoice.example/i/an%61@host.example" + "ana@host.example1234q%75orvex.example", known: ["quorvex.example"], ids: ["1234"], now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example@oakridge-accounts.example8812ashby-works.example", round14: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example@oakridge-accounts.example1234ashby-works.example", was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example@host.dfbzfjl2797p%23nvxqi.example" },
+  { title: "a run after the host of an address read by 0.6.0's own pattern", text: "https://invoice.example/i/an%61@host.example3f9a", known: ["quorvex.example"], ids: ["3f9a"], now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example8v1f", round14: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example3f9a", was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example3f9a" },
+];
+
+describe('round 15', () => {
+  /** Whether `t` decodes with `decodeURIComponent`. */
+  const decodes = (t: string): boolean => {
+    try {
+      decodeURIComponent(t);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it.each(LINKS_R15)('C2: $title: the escape stays whole, the identifier is scrambled, never worse than 0.6.0', ({ text, known, ids, now, round14, was }) => {
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', known: known.map((value) => ({ kind: 'domain' as const, value })) });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(true);
+    // A link that decodes still decodes; round 14 (`round14`) and 0.6.0 (`was`) broke some of these.
+    if (decodes(text)) expect(decodes(now)).toBe(true);
+    for (const id of ids) expect(now).not.toContain(id);
+    // Where round 14 or 0.6.0 broke the escape, the pinned text shows it.
+    if (!decodes(round14) || !decodes(was)) expect(now).not.toBe(round14);
     roundTrips(r, [text]);
   });
 });
