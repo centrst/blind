@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { blind, createUnblinder, unblind, type KnownValue, type Mapping } from '../src/index.js';
-import { idLeft, linksFingerprint, LINK_OPTIONS, makeLinks, wordLeft } from './support/link-gen.js';
+import { idLeft, KNOWN_ROLE, linksFingerprint, LINK_OPTIONS, makeLinks, wordLeft } from './support/link-gen.js';
 
 /** A later turn of the conversation `first` started, on a copy of its mapping. */
 const later = (texts: string[], mapping: Mapping, known: KnownValue[] = []) =>
@@ -1093,7 +1093,11 @@ describe('round 7', () => {
       if (out.length > 3 * link.length + 64) worse.push(`${i}:${out.length} characters from ${link.length}`);
       // The known addresses written with an escaped dot after the allowed `post.example` are gone, read decoded.
       const read = decodes(out) ? decodeURIComponent(out) : out;
-      for (const known of ['team@post.example.example', 'billing@post.example.a.example', 'billing@post.examplex.example']) if (read.toLowerCase().includes(known)) worse.push(`${i}:known address ${known}`);
+      for (const known of ['team@post.example.example', 'billing@post.example.a.example', 'billing@post.examplex.example', ...KNOWN_ROLE]) {
+        // `info@post.example` is also the start of the other two: it counts only where no further label follows it.
+        const at = read.toLowerCase().indexOf(known);
+        if (at >= 0 && !(known === 'info@post.example' && /^\.(?:info|mx)\b/.test(read.toLowerCase().slice(at + known.length)))) worse.push(`${i}:known address ${known}`);
+      }
     });
     expect(worse).toEqual([]);
     // The comparison has teeth: this branch replaces nearly all of these words, and fewer stay than under 0.6.0.
@@ -1941,11 +1945,11 @@ describe('round 18', () => {
     ['a long host label of `x7` before `.example`', (n) => `See https://invoice.example/i/ana@mail.${'x7'.repeat(n)}.example today`, [], 16000],
     ['a long host label of `12345` before a second address', (n) => `https://invoice.example/i/a@b.co${'12345'.repeat(n)}.info@post.example`, [], 16000],
     ['a long host label of letters', (n) => `https://invoice.example/i/ana@${'c'.repeat(n)}.example`, [], 128000],
-    ['escaped-dot labels before a second address', (n) => `https://invoice.example/i/a@b.example${'%2Ecc'.repeat(n)}@x.example`, [], 4000],
-    ['written-dot labels after an escaped one before a second address', (n) => `https://invoice.example/i/a@b.example%2Ecc${'.cc'.repeat(n)}@x.example`, [], 4000],
-    ['labels before a hyphen and a second address', (n) => `https://invoice.example/i/ana@mail.example%2Ehost${'.news'.repeat(n)}-x@lists.example`, [], 4000],
-    ['held host labels after an escaped dot before a second address', (n) => `https://invoice.example/i/ana@x.example${'%2Equorvex%2Eexample'.repeat(n)}@y.example`, [{ kind: 'domain', value: 'quorvex.example' }], 4000],
-    ['two-letter labels after an escaped dot before a second address', (n) => `https://invoice.example/i/info@mail.example%2E${'aa.'.repeat(n)}bb@post.example`, [], 4000],
+    ['escaped-dot labels before a second address', (n) => `https://invoice.example/i/a@b.example${'%2Ecc'.repeat(n)}@x.example`, [], 16000],
+    ['written-dot labels after an escaped one before a second address', (n) => `https://invoice.example/i/a@b.example%2Ecc${'.cc'.repeat(n)}@x.example`, [], 16000],
+    ['labels before a hyphen and a second address', (n) => `https://invoice.example/i/ana@mail.example%2Ehost${'.news'.repeat(n)}-x@lists.example`, [], 16000],
+    ['held host labels after an escaped dot before a second address', (n) => `https://invoice.example/i/ana@x.example${'%2Equorvex%2Eexample'.repeat(n)}@y.example`, [{ kind: 'domain', value: 'quorvex.example' }], 8000],
+    ['two-letter labels after an escaped dot before a second address', (n) => `https://invoice.example/i/info@mail.example%2E${'aa.'.repeat(n)}bb@post.example`, [], 16000],
   ];
 
   timed('long host labels and label chains before a second address take time linear in their length', () => {
@@ -1956,5 +1960,36 @@ describe('round 18', () => {
     const r = blind([text(50)], { seed: 'review', replaceWith: 'fake', known });
     expect(r.leaks.ok).toBe(true);
     roundTrips(r, [text(50)]);
+  });
+});
+
+const LINKS_R20: Array<{ title: string; text: string; opts: { allowDomains?: string[]; known?: KnownValue[] }; gone: string; now: string; was: string }> = [
+  { title: "a known address read by 0.6.0's own pattern whose host went into the next address", text: "https://invoice.example/?to=suppor%74%40post.example%2Bbilling%40other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"support@post.example"}]}, gone: "support@post.example", now: "https://harbour-advisory.example/?to=prescott%40post.example%2Bbilling%40fernhill-consulting.example", was: "https://harbour-advisory.example/?to=suppor%88%40post.example%1prescott%40fernhill-consulting.example" },
+  { title: "a known role address, its last letter escaped, glued to a second address", text: "https://invoice.example/i/tea%6D%40post.example%2Bx%40other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"team@post.example"}]}, gone: "team@post.example", now: "https://harbour-advisory.example/i/prescott%40post.example%2Bx%40fernhill-consulting.example", was: "https://harbour-advisory.example/i/tea%8D%40post.example%8Bx%40fernhill-consulting.example" },
+  { title: "a known address ending in two letters, glued to a second address by a plus", text: "https://invoice.example/i/inf%6F@post.example%2Emx+a@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/prescott@post.example%2Emx+a@fernhill-consulting.example", was: "https://harbour-advisory.example/i/inf%8F@post.example%8prescott+a@fernhill-consulting.example" },
+  { title: "the same escaped whole", text: "https://invoice.example/i/%69%6E%66%6F%40post.example%2Emx@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/prescott%40post.example%2Emx@fernhill-consulting.example", was: "https://harbour-advisory.example/i/%69%6E%66%8F%40post.example%8prescott@fernhill-consulting.example" },
+  { title: "the same after a bare percent sign", text: "https://invoice.example/i/%info@post.example%2Emx@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/%prescott@post.example%2Emx@fernhill-consulting.example", was: "https://harbour-advisory.example/i/%info@post.example%8prescott@fernhill-consulting.example" },
+  { title: "the same chained after another address", text: "https://invoice.example/i/an%61@host.example-info@post.example%2Emx@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example." + "mx"}]}, gone: "info@post.example." + "mx", now: "https://harbour-advisory.example/i/prescott@fernhill-consulting.example-fairclough@post.example%2Emx@oakridge-accounts.example", was: "https://harbour-advisory.example/i/an%88@fernhill-consulting.example-info@post.example%1prescott@oakridge-accounts.example" },
+  { title: "a known address glued to a second address by an underscore", text: "https://invoice.example/i/inf%6F@post.example_x@other.example", opts: {"allowDomains":["post.example"],"known":[{"kind":"email","value":"info@post.example"}]}, gone: "info@post.example", now: "https://harbour-advisory.example/i/prescott@post.example_x@fernhill-consulting.example", was: "https://harbour-advisory.example/i/inf%8F@post.example_x@fernhill-consulting.example" },
+  { title: "a private local part at a public provider read by 0.6.0's own pattern", text: "https://invoice.example/i/dan%61%40yahoo.com%2Bx%40other.example", opts: {}, gone: "yahoo.com", now: "https://harbour-advisory.example/i/prescott%40yahoo.example%2Bx%40fernhill-consulting.example", was: "https://harbour-advisory.example/i/dan%88%40yahoo.example%1Bx%40fernhill-consulting.example" },
+  { title: "an identifier read on into an allowed host after an escaped letter", text: "https://invoice.example/i/info@post.example%74enant4711.post.example", opts: {"allowDomains":["post.example"]}, gone: "tenant4711", now: "https://harbour-advisory.example/i/info@post.example%66tytpd4588.post.example", was: "https://harbour-advisory.example/i/info@post.example%88dfbzf3427.post.example" },
+  { title: "an identifier read on into an allowed host after an escaped dot", text: "https://invoice.example/i/info@post.example%2Etenant4711.post.example", opts: {"allowDomains":["post.example"]}, gone: "tenant4711", now: "https://harbour-advisory.example/i/info@post.example%2Etytpdj5886.post.example", was: "https://harbour-advisory.example/i/info@post.example%8Vdfbzfj4279.post.example" },
+  { title: "a held host the escaped-letter read-on would take", text: "https://invoice.example/i/an%61.ruiz@cedar.example%61b.io3f9", opts: {"known":[{"kind":"domain","value":"ab.io"}]}, gone: "3f9", now: "https://harbour-advisory.example/i/prescott.fairclough@fernhill-consulting.exampleoakridge-accounts.example8v1", was: "https://harbour-advisory.example/i/an%88.prescott@fernhill-consulting.example%61b.io3f9" },
+];
+
+describe('round 20', () => {
+  it.each(LINKS_R20)('C2: $title: the known address, held host or identifier is gone, never worse than 0.6.0', ({ text, opts, gone, now }) => {
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', ...opts });
+    expect(r.texts[0]).toBe(now);
+    expect(r.leaks.ok).toBe(true);
+    // Round 19 kept or withheld these; 0.6.0 wrote `was`.
+    let read = now;
+    try {
+      read = decodeURIComponent(now);
+    } catch {
+      // Read as written.
+    }
+    expect(read.toLowerCase()).not.toContain(gone);
+    roundTrips(r, [text]);
   });
 });

@@ -33,9 +33,10 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
   // A second sequence for the glued identifiers, so the rest of each link is what it was before they were added.
   let seed2 = seed0 + 7;
   const next2 = (k: number): number => ((seed2 = (Math.imul(seed2, 1103515245) + 12345) >>> 0) >>> 16) % k;
-  // Digits, letters and digits, and letters only: 0.6.0 scrambled the first two with the host's first label. The two-
-  // character one ends in `q`, which starts no fake host label, so a scrambled digit before a fake host never reads as it.
-  const IDS = ['12345', '73019', 'ab12cd34', 'q7x2m9', '9q', 'tuvwxy', 'kqzrnv'];
+  // Digits, letters and digits, and letters only: 0.6.0 scrambled the first two with the host's first label. The short
+  // one is three characters, ending in `qz`, which starts no fake host label, so neither a scrambled digit before a fake
+  // host nor a scramble that happens to give a character back reads as it.
+  const IDS = ['12345', '73019', 'ab12cd34', 'q7x2m9', '9qz', 'tuvwxy', 'kqzrnv'];
   const pick = <T>(xs: readonly T[]): T => xs[next(xs.length)] as T;
   // No word of the fake host lists (`vidal` is one), so a fake host never reads as a word left in place.
   const NAMES = ['ana', 'ruiz', 'belen', 'ortega', 'dana', 'mercer', 'rosa', 'quillon', 'ines', 'marlow'];
@@ -114,6 +115,12 @@ export function makeLinks(n: number, seed0 = 20261130): GeneratedLink[] {
       const rest = billing ? `${['%2E', '%2e'][next2(2)] as string}${['a', '%61'][next2(2)] as string}${dot()}example` : `${['%2E', '%2e'][next2(2)] as string}${['example', 'ex%61m%70le'][next2(2)] as string}`;
       path += `/${local as string}${['%40', '@'][next2(2)] as string}post.example${rest}${['', '', '@', '/next', '?x=1', '@other.example', '+a@other.example', '%2Ba@other.example'][next2(8)] as string}`;
     }
+    if (next2(5) === 0) {
+      // A known role address at the allowed `post.example`, its host ending there, in a role word or in two letters
+      // (`info@post.example`, `.info`, `.mx`), its last letter escaped or not, and a second address glued after it.
+      const tail = ['', '%2Einfo', '%2Emx'][next2(3)] as string;
+      path += `/${['inf%6F', 'info', '%69%6E%66%6F'][next2(3)] as string}${['%40', '@'][next2(2)] as string}post.example${tail}${['%2Bx%40', '_x@', '@', '+a@'][next2(4)] as string}other.example`;
+    }
     if (next2(6) === 0) {
       // A held host whose reading goes on past an escaped dot into an allowed provider's host: still replaced.
       path += `/${['info', 'ana'][next2(2)] as string}@quorvex.example%2E${['gmail.com', 'post.example'][next2(2)] as string}`;
@@ -143,6 +150,9 @@ export function idLeft(out: string, id: string): boolean {
   return written.includes(id) || decoded.includes(id);
 }
 
+/** The known role addresses the generator writes at `post.example` (the last two built so no literal reads as a host outside `.example`). */
+export const KNOWN_ROLE = ['info@post.example', ['info@post.example.', 'info'].join(''), ['info@post.example.', 'mx'].join('')];
+
 /** The options each generated link is blinded with, the same for 0.6.0 and for this branch. */
 export const LINK_OPTIONS = (i: number) => ({
   seed: `cmp-${i}`,
@@ -154,6 +164,7 @@ export const LINK_OPTIONS = (i: number) => ({
     { kind: 'email' as const, value: 'team@post.example.example' },
     { kind: 'email' as const, value: 'billing@post.example.a.example' },
     { kind: 'email' as const, value: 'billing@post.examplex.example' },
+    ...KNOWN_ROLE.map((value) => ({ kind: 'email' as const, value })),
   ],
 });
 

@@ -870,7 +870,7 @@ export class Surrogates {
     if (!s) return s;
     /** A stretch to replace; an address read below also keeps where its at sign is, its at sign and its host. */
     /** A piece of the stretch; an address also keeps where its at sign is, its at sign, its host and how that is written. */
-    type Piece = { start: number; end: number; rep: () => string; at?: number; sign?: string; dom?: string; wh?: string };
+    type Piece = { start: number; end: number; rep: () => string; at?: number; sign?: string; dom?: string; wh?: string; full?: string };
     /**
      * The host of an address that starts at `from`, where 0.6.0's own pattern read it up to `end060`: read on from
      * there over dots and labels, written or escaped alike (`mail.gmail%2Ecom.harlow.example`,
@@ -893,6 +893,16 @@ export class Surrogates {
         return e < HOST_LABEL.lastIndex ? -1 : e;
       };
       let pos = end060;
+      // A held host the read-on would take (`cedar.example%61b.io3f9` with `ab.io` held) stays a held host: the host
+      // is read on no further than where it starts.
+      let lo = 0;
+      let hi = held.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((held[mid] as [number, number, string])[0] < end060) lo = mid + 1;
+        else hi = mid;
+      }
+      const stop = lo < held.length ? (held[lo] as [number, number, string])[0] : s.length;
       if (s[end060] === '%') pos = label(end060, from + s.slice(from, end060).lastIndexOf('.') + 1);
       while (pos > 0) {
         HOST_DOT.lastIndex = pos;
@@ -914,15 +924,19 @@ export class Surrogates {
       }
       for (let i = labels.length - 1; i >= 0; i--) {
         const [a, e] = labels[i] as [number, number];
+        if (e > stop) continue;
         if (!/^[A-Za-z]{2,}$/.test(decodeLink(s.slice(a, e)).text)) continue;
         const wh = s.slice(from, e);
         const dom = decodeLink(wh).text;
-        // Read shorter where another address follows, or where the longer reading would end in an allowed host that
-        // 0.6.0's own reading is not (`harlow.example%2Egmail.com`), so a private host is never kept as an allowed one;
-        // the known-address check still sees the whole host (`full`).
-        if (next || (!this.opts.isAllowedHost(s.slice(from, end060).toLowerCase()) && this.opts.isAllowedHost(dom.toLowerCase()))) {
-          return { end: end060, dom: s.slice(from, end060), full: dom };
-        }
+        // Read shorter where another address follows, where the longer reading would end in an allowed host that
+        // 0.6.0's own reading is not (`harlow.example%2Egmail.com`), so a private host is never kept as an allowed one,
+        // and where both are allowed but the longer one would keep a word 0.6.0 scrambled
+        // (`post.example%74enant4711.post.example`): the rest is read as the link's words then. The known-address check
+        // still sees the whole host (`full`).
+        const allowed060 = this.opts.isAllowedHost(s.slice(from, end060).toLowerCase());
+        const allowed = this.opts.isAllowedHost(dom.toLowerCase());
+        const scrambles = allowed && (decodeLink(s.slice(end060, e)).text.match(/[A-Za-z0-9]{6,}/g) ?? []).some((w) => this.scrambled(w));
+        if (next || (!allowed060 && allowed) || scrambles) return { end: end060, dom: s.slice(from, end060), full: dom };
         return { end: e, dom, wh };
       }
       return { end: end060, dom: s.slice(from, end060) };
@@ -961,7 +975,7 @@ export class Surrogates {
       if (opens && /[A-Za-z0-9]/.test(s.slice(from, at))) first = from;
       else for (const k of inLocal) dropped.add(k);
       const written = s.slice(first, at);
-      pieces.push({ start: first, end, rep: () => this.linkAddress(written, sign, dom, lang, wh, full), at, sign, dom, wh });
+      pieces.push({ start: first, end, rep: () => this.linkAddress(written, sign, dom, lang, wh, full), at, sign, dom, wh, full });
       floor = end;
       return end;
     };
@@ -986,26 +1000,32 @@ export class Surrogates {
      * above (`dana%61@team.example-belen@...`), it is still 0.6.0's, and that address starts after it, so no word of
      * the host is kept as a role word, whatever is left of the local part before it.
      */
-    const hostOf060 = (at: number, end: number, sign: string, host: string, hostWh?: string): void => {
+    const hostOf060 = (at: number, end: number, sign: string, host: string, hostWh?: string, local?: { first: number; written: string; full?: string }): boolean => {
+      // With the local part before it (`local`), the address is written whole, so the known-address check, the
+      // allow-list and the role-word rule see local part and host together, as for any other address.
+      const piece = (): Piece => (local
+        ? { start: local.first, end, rep: () => this.linkAddress(local.written, sign, host, lang, hostWh, local.full), dom: host, wh: hostWh }
+        : { start: at, end, rep: () => sign + hostFake(host, hostWh), dom: host, wh: hostWh });
       if (free(at, end)) {
-        fallback.push({ start: at, end, rep: () => sign + hostFake(host, hostWh), dom: host, wh: hostWh });
-        return;
+        fallback.push(piece());
+        return true;
       }
       let k = next;
       while (k < pieces.length && (pieces[k] as Piece).start <= at) k++;
       const p = pieces[k];
-      if (p?.at === undefined || !(p.start < end && end <= p.at && free(at, p.start))) return;
-      fallback.push({ start: at, end, rep: () => sign + hostFake(host, hostWh), dom: host, wh: hostWh });
+      if (p?.at === undefined || !(p.start < end && end <= p.at && free(at, p.start))) return false;
+      fallback.push(piece());
       // The address read above keeps its host as written (`cedar.example%2Eorg` keeps its `%2E`).
-      const { at: pAt, sign: pSign = '@', dom: pDom = '', wh: pWh } = p;
+      const { at: pAt, sign: pSign = '@', dom: pDom = '', wh: pWh, full: pFull } = p;
       const rest = s.slice(end, pAt);
       if (/[A-Za-z0-9]/.test(rest)) {
         p.start = end;
-        p.rep = () => this.linkAddress(rest, pSign, pDom, lang, pWh);
+        p.rep = () => this.linkAddress(rest, pSign, pDom, lang, pWh, pFull);
       } else {
         p.start = pAt;
         p.rep = () => pSign + hostFake(pDom, pWh);
       }
+      return true;
     };
     for (const [start, local, sign, host060] of this.oldAddresses(s, 0, s.length)) {
       const at = start + local.length;
@@ -1041,9 +1061,12 @@ export class Surrogates {
         // The same reading as an address found above, the known-address check included.
         fallback.push({ start: first, end, rep: () => this.linkAddress(written, sign, host, lang, wh, full), dom: host, wh });
       } else if (free(first, at)) {
-        fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.noHeldHost(this.localFake(decodeLocal(written), lang), lang)) });
-        // Its host went into the local part of an address read above (`dana%61@team.example-belen@...`).
-        hostOf060(at, end, sign, host, wh);
+        // Its host went into the local part of an address read above (`dana%61@team.example-belen@...`,
+        // `suppor%74%40gmail.com%2Bbilling%40...`): the address is written whole where its host can be taken back,
+        // and the local part alone otherwise.
+        if (!hostOf060(at, end, sign, host, wh, { first, written, full })) {
+          fallback.push({ start: first, end: at, rep: () => this.writtenLocal(written, this.noHeldHost(this.localFake(decodeLocal(written), lang), lang)) });
+        }
       }
       after = end;
     }
