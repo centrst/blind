@@ -461,6 +461,23 @@ const expectLinear = (input: string, run: (n: number) => void, n: number, scale:
   expect(over(second), `${input}: ${times(first)}; measured again, ${times(second)}`).toBe(false);
 };
 
+/**
+ * Holds the work on `text` to no more than the known list itself adds: blind on `text` with four times as many known
+ * addresses takes less than 1.5 times blind on it with the smaller list plus blind on a short text with the larger
+ * one, measured again before failing as `expectLinear` does. Work that compares each address with each known one
+ * grows with both, far over the bound.
+ */
+const expectKnownListAdds = (input: string, text: string, known: (n: number) => KnownValue[], n: number): void => {
+  const run = (t: string, k: number) => cpuTime(() => blind([t], { seed: 'review', replaceWith: 'fake', known: known(k) }));
+  const measure = (): [number, number, number] => [run(text, n), run(text, 4 * n), run('hello there', 4 * n)];
+  const over = ([small, large, list]: [number, number, number]): boolean => large >= Math.max(1.5 * (small + list), FLOOR);
+  const times = (t: [number, number, number]): string => `${n} known took ${t[0].toFixed(2)} ms, ${4 * n} known took ${t[1].toFixed(2)} ms, the ${4 * n} known alone ${t[2].toFixed(2)} ms`;
+  const first = measure();
+  const second = over(first) ? measure() : first;
+  if (process.env.BLIND_TIMING_LOG) console.log(`TIMING ${input}: ${times(first)}${second === first ? '' : `; again ${times(second)}`}`);
+  expect(over(second), `${input}: ${times(first)}; measured again, ${times(second)}`).toBe(false);
+};
+
 describe('capitals company senders, round 3 (#80)', () => {
   it('C21: a legal form listed as a person and written in capitals too is looked for in the next turn', () => {
     const first = blind(['Ask Pte about it. PTE replied.'], { replaceWith: 'fake', known: [{ kind: 'person', value: 'Pte' }], seed: 'names' });
@@ -2175,8 +2192,9 @@ describe('round 23', () => {
   timed('the known-address check in a link costs the same however many known addresses are at other hosts', () => {
     const text = `https://invoice.example/i/${'info%40post.example/'.repeat(4000)}`;
     const known = (n: number): KnownValue[] => Array.from({ length: n }, (_, i) => ({ kind: 'email', value: `cust${i}@mail.example` }));
-    // Round 21 compared every link address with every known address: four times the known list took over twice as long.
-    expectLinear('4,000 link addresses beside a known list of unrelated addresses', (n) => blind([text], { seed: 'review', replaceWith: 'fake', known: known(n) }), 1000, 4, 2);
+    // Round 21 compared every link address with every known address: four times the known list took over three times
+    // as long. The known list itself costs time to read, so it is measured alone and allowed for.
+    expectKnownListAdds('4,000 link addresses beside a known list of unrelated addresses', text, known, 1000);
   });
 });
 
@@ -2223,7 +2241,7 @@ describe('round 24', () => {
   timed('the known-address check in a link costs the same however many known addresses are at its own host', () => {
     const text = `https://invoice.example/i/${'info%40post.example/'.repeat(4000)}`;
     const known = (n: number): KnownValue[] => Array.from({ length: n }, (_, i) => ({ kind: 'email', value: `cust${i}@post.example` }));
-    expectLinear('4,000 link addresses beside a known list at their own host', (n) => blind([text], { seed: 'review', replaceWith: 'fake', known: known(n) }), 1000, 4, 2);
+    expectKnownListAdds('4,000 link addresses beside a known list at their own host', text, known, 1000);
   });
 });
 
@@ -2293,7 +2311,7 @@ describe('round 25', () => {
     expect(() => unblind('ashby-studio.example '.repeat(2500), mapping)).toThrow(expect.objectContaining({ kind: 'input-too-large' }));
   });
 
-  timed('the held hosts in a link cost about the same however many known hosts overlap there', () => {
+  timed('sixteen times as many known hosts overlapping at every label of a link take less than nine times the CPU time: what is held stays one hit per place, while each overlapping host is still visited', () => {
     const text = `https://invoice.example/p/${'al%2E'.repeat(8192)}x`;
     const hosts = (n: number): KnownValue[] => Array.from({ length: n }, (_, i) => ({ kind: 'domain', value: `${'al.'.repeat(i + 1)}al` }));
     // Round 23 kept every overlapping hit and sorted them: sixteen times the hosts took about fourteen times as long.
@@ -2305,5 +2323,54 @@ describe('round 25', () => {
       const address = `${'a+'.repeat(n)}info@post.example`;
       blind([`https://invoice.example/i/${address}`], { seed: 'review', replaceWith: 'fake', allowDomains: ['post.example'], known: [{ kind: 'email', value: address }] });
     }, 16000, 4);
+  });
+});
+
+describe('round 26', () => {
+  const host = 'quorvex.' + 'co';
+  const escaped = `https://invoice.example/a/kim@${host}%2Ezz`;
+  const plain = `https://invoice.example/b/kim@${host}.zz`;
+  const sub = `https://invoice.example/b/kim@mail.${host}.zz`;
+  it.each([
+    ['escaped first, then plainly', [escaped, plain], ['https://harbour-advisory.example/a/prescott@fernhill-consulting%2Eexample', 'https://harbour-advisory.example/b/prescott@fernhill-consulting.example'],
+      ['https://harbour-advisory.example/a/prescott@fernhill-consulting.example%2Ezz', 'https://harbour-advisory.example/b/prescott@oakridge-accounts.example']],
+    ['plainly first, then escaped', [plain, escaped], ['https://harbour-advisory.example/b/prescott@fernhill-consulting.example', 'https://harbour-advisory.example/a/prescott@fernhill-consulting%2Eexample'],
+      ['https://harbour-advisory.example/b/prescott@fernhill-consulting.example', 'https://harbour-advisory.example/a/prescott@oakridge-accounts.example%2Ezz']],
+    ['escaped first, then a sub-host plainly', [escaped, sub], ['https://harbour-advisory.example/a/prescott@fernhill-consulting%2Eexample', 'https://harbour-advisory.example/b/prescott@mail.fernhill-consulting.example'],
+      ['https://harbour-advisory.example/a/prescott@fernhill-consulting.example%2Ezz', 'https://harbour-advisory.example/b/prescott@mail.oakridge-accounts.example']],
+  ])('C2/C21: a registrable host written two ways in one call gets one fake, used again on a later turn: %s', (_name, texts, now, was) => {
+    const first = blind(texts, { seed: 'review', replaceWith: 'fake', known: [{ kind: 'domain', value: 'zz' }] });
+    // Round 24 drew a second fake for the plain writing after the escaped one; 0.6.0 wrote `was`.
+    expect(first.texts).toEqual(now);
+    expect(was).not.toEqual(now);
+    expect(first.mapping.pairs.filter((p) => p.real === `${host}.zz`)).toHaveLength(1);
+    expect(first.leaks.ok).toBe(true);
+    roundTrips(first, texts);
+    const again = [`https://invoice.example/c/kim@${host}%2Ezz`, `https://invoice.example/d/kim@${host}.zz`, `https://invoice.example/e/kim@mail.${host}.zz`];
+    const next = later(again, first.mapping);
+    expect(next.texts).toEqual(['https://harbour-advisory.example/c/prescott@fernhill-consulting%2Eexample', 'https://harbour-advisory.example/d/prescott@fernhill-consulting.example', 'https://harbour-advisory.example/e/prescott@mail.fernhill-consulting.example']);
+    expect(next.leaks.ok).toBe(true);
+    roundTrips(next, again);
+  });
+
+  it('C3: of two held hosts that start at one place, the longer one is replaced', () => {
+    const text = 'https://invoice.example/p/quorvex.example.org/x';
+    const r = blind([text], { seed: 'review', replaceWith: 'fake', known: [{ kind: 'domain', value: 'quorvex.example' }, { kind: 'domain', value: 'quorvex.example.org' }] });
+    // The shorter one would leave `.org` after its fake (`fernhill-consulting.example.org`); 0.6.0 wrote
+    // `https://harbour-advisory.example/p/quorvex.example.org/x` and was withheld.
+    expect(r.texts[0]).toBe('https://harbour-advisory.example/p/prescott.fernhill-consulting.example/x');
+    expect(r.leaks.ok).toBe(true);
+    roundTrips(r, [text]);
+  });
+
+  it('C2/C21: a host the mapping holds keeps its one fake on a later turn that names one of its labels in known, which is withheld', () => {
+    const first = blind(['Write kim@x.' + 'co.ab.io now.'], { seed: 'review', replaceWith: 'fake' });
+    const next = later(['See https://invoice.example/c/kim@x.' + 'co%2Eab%2Eio again.'], first.mapping, [{ kind: 'domain', value: 'x.' + 'co' }]);
+    // One host, one fake: the carried fake keeps `x.co`, so the leak check withholds the text (fails closed). Drawing
+    // the host again would give it a second pair; 0.6.0 wrote
+    // `See https://fernhill-consulting.example/c/prescott@oakridge-accounts.example%2Eab%2Eio again.`
+    expect(next.texts[0]).toBe('See https://fernhill-consulting.example/c/prescott@x.' + 'co%2Eharbour-advisory%2Eexample again.');
+    expect(next.mapping.pairs.filter((p) => p.real === 'x.' + 'co.ab.io')).toHaveLength(1);
+    expect(next.leaks.ok).toBe(false);
   });
 });

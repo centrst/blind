@@ -721,15 +721,15 @@ export class Surrogates {
     const h = host.toLowerCase().replace(/\.$/, '');
     if (this.opts.isAllowedHost(h)) return host;
     const { prefix, reg } = splitHost(h);
-    // A host the mapping already holds, from this call or an earlier turn, keeps that fake however it is written.
-    const own = prefix ? this.ownHost(h) : undefined;
+    // A host the mapping already holds, from this call or an earlier turn, keeps that fake however it is written, and
+    // so does a registrable part it holds: one host, one fake, whichever of `domain` and `wholeHost` drew it.
+    const own = this.ownHost(h);
     if (own) return own;
     const lang = hostLanguage(h) ?? this.around(around);
-    const key = `domain|${reg}`;
-    let fakeReg = this.memo.get(key);
+    let fakeReg = this.ownHost(reg);
     if (!fakeReg) {
       fakeReg = this.genDomain(lang);
-      this.memo.set(key, fakeReg);
+      this.memo.set(`domain|${reg}`, fakeReg);
       this.log.reserve('domain', reg, fakeReg);
     }
     if (!prefix) return fakeReg;

@@ -70,6 +70,23 @@ it('C55: a text that repeats a key 1,000 known entries share runs in a 64 MB hea
   expect(result.stdout).toBe('198000');
 });
 
+it('C41/C55: a one-character held host repeated 48,000 times in a link runs in a 128 MB heap and round trips', () => {
+  // Every case of a fake was made before the first was tried: one copy of the 1.2 MB link fake for each of its letters.
+  const script = `
+    import { blind, unblind } from './dist/index.js';
+    const text = 'http://x/start https://invoice.example/i/' + 'x/'.repeat(48000);
+    const r = blind([text], { seed: 'review', replaceWith: 'fake' });
+    const back = unblind(r.texts[0], r.mapping, { maxTextLength: Infinity }).text === text;
+    process.stdout.write(JSON.stringify([r.texts[0].length, r.leaks.ok, back]));
+  `;
+  const result = spawnSync(process.execPath, ['--max-old-space-size=128', '--input-type=module', '-e', script], {
+    cwd: ROOT, encoding: 'utf8', timeout: 60_000,
+  });
+  expect(result.error?.message).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual([1200076, true, true]);
+});
+
 /**
  * Time grows about linearly with the text. CPU time, not wall time, so other
  * work on the machine counts less, and a bound of 1.5 times linear so a loaded
@@ -100,6 +117,14 @@ describe.skipIf(process.env.BLIND_SKIP_PERF)('time against text length', () => {
     fn();
     return Math.min(once(fn), once(fn), once(fn));
   };
+
+  it('C41: a link with a one-character held host repeated 48,000 times takes at most ten times the CPU time of the same link with the host not held', () => {
+    // 0.6.0 took about as long for both; round 24, which made every case of each fake up front, about thirteen times.
+    const link = (host: string): string => `http://${host}/start https://invoice.example/i/${'x/'.repeat(48000)}`;
+    const held = best(() => blind([link('x')], { seed: 'review', replaceWith: 'fake' }));
+    const plain = best(() => blind([link('y')], { seed: 'review', replaceWith: 'fake' }));
+    expect(held, `held ${held.toFixed(3)} s, not held ${plain.toFixed(3)} s`).toBeLessThanOrEqual(10 * plain);
+  });
 
   it('C41: an 800 KB text takes at most 1.5 times four times the CPU time of a 200 KB text', () => {
     const small = cpu(text(200 * 1024));

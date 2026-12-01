@@ -233,13 +233,17 @@ function prepare(all: Original[], deny: string[]): Prepared {
  * a `domain` original under: the accent-free, lower-case form, anywhere in the
  * text from five characters on (`pre-quorvex.example`), as a whole word below.
  * Offsets are in `text`. Where two overlap the one that starts first wins, and
- * at one start the longest. Built once; each text costs its length.
+ * at one start the longest. Built once. What it holds for a text is one number
+ * for each place of it; the reading still visits every host that ends at each
+ * place, so where many known hosts overlap (`al.al.al` with `al.al` and
+ * `al.al.al` both held) it costs the text's length times the hosts that end
+ * at one place, as 0.6.0's leak check does.
  */
 export function hostFinder(hosts: Iterable<string>): (text: string) => Array<[number, number]> {
   const values = [...new Set([...hosts].map((h) => norm(h).trim()).filter(Boolean))];
   if (values.length === 0) return () => [];
   // Only the longest host at each start is held as the text is read, so what is held grows with the text, not with
-  // the text times the hosts that overlap in it.
+  // the text times the hosts that overlap in it; visiting those overlapping hosts is still done once each.
   const find = literalLongest(values, (index, i, hay) => {
     const n = values[index] as string;
     return hasEdges(hay, n, i, wholeWordOf('domain', n));
