@@ -197,6 +197,12 @@ export interface SurrogateOptions {
   heldEmails?: ReadonlySet<string>;
 }
 
+/** A step of the known mailboxes at a host, read back from their last character (see `boxesByHost`). */
+interface BoxNode {
+  next: Map<string, BoxNode>;
+  box?: string;
+}
+
 export class Surrogates {
   private used = new Set<string>();
   private tokenRole = new Map<string, 'first' | 'last'>();
@@ -215,8 +221,8 @@ export class Surrogates {
   private readonly log: PairLog;
   private lowerTexts: string[] | undefined;
   private heldFinder: ((text: string) => Array<[number, number]>) | undefined;
-  /** The mailboxes of `heldEmails` by host, and the longest at each, made on first use. */
-  private heldBoxes: Map<string, { boxes: Set<string>; longest: number }> | undefined;
+  /** The mailboxes of `heldEmails` by host, each host's read from its last character back, made on first use. */
+  private heldBoxes: Map<string, BoxNode> | undefined;
   private inputLabels: Set<string> | undefined;
 
   constructor(
@@ -715,6 +721,9 @@ export class Surrogates {
     const h = host.toLowerCase().replace(/\.$/, '');
     if (this.opts.isAllowedHost(h)) return host;
     const { prefix, reg } = splitHost(h);
+    // A host that got a host of its own on this turn or an earlier one (see `wholeHost`) keeps it.
+    const own = prefix ? this.ownHost(h) : undefined;
+    if (own) return own;
     const lang = hostLanguage(h) ?? this.around(around);
     const key = `domain|${reg}`;
     let fakeReg = this.memo.get(key);
@@ -741,14 +750,25 @@ export class Surrogates {
   private wholeHost(host: string, around?: Lang): string {
     const h = host.toLowerCase().replace(/\.$/, '');
     if (this.opts.isAllowedHost(h)) return host;
-    const key = `whole|${h}`;
-    let out = this.memo.get(key);
+    let out = this.ownHost(h);
     if (!out) {
       out = this.genDomain(hostLanguage(h) ?? this.around(around));
-      this.memo.set(key, out);
+      this.memo.set(`whole|${h}`, out);
       this.log.reserve('domain', h, out);
     }
     return out;
+  }
+
+  /**
+   * The host of its own `h` got on this turn, or on an earlier one: a carried
+   * pair for the whole of `h` whose fake is one label and `.example`, as
+   * `wholeHost` draws them, where `domain` would have kept `h`'s first labels.
+   */
+  private ownHost(h: string): string | undefined {
+    const now = this.memo.get(`whole|${h}`);
+    if (now) return now;
+    const carried = this.memo.get(`domain|${h}`);
+    return carried !== undefined && carried.split('.').length === 2 ? carried : undefined;
   }
 
   /**
@@ -1315,39 +1335,43 @@ export class Surrogates {
    */
   private linkAddress(written: string, sign: string, dom: string, lang: Lang, writtenHost?: string, fullHost?: string, whole?: boolean): string {
     const local = decodeLocal(written);
-    let fake = this.address(local, sign, dom, lang);
-    // A host that holds a held host gets a host of its own, none of its labels kept (`x.co%2Eab%2Eio`).
-    if (whole && !this.opts.isAllowedHost(dom.toLowerCase())) fake = fake.slice(0, fake.lastIndexOf(sign)) + sign + this.wholeHost(dom, lang);
+    // A host that holds a held host gets a host of its own, none of its labels kept (`x.co%2Eab%2Eio`), and no other
+    // fake is drawn for it, so a later turn finds only that one in the mapping.
+    let fake = whole && !this.opts.isAllowedHost(dom.toLowerCase()) ? `${this.localFake(local, lang)}${sign}${this.wholeHost(dom, lang)}` : this.address(local, sign, dom, lang);
     let fakeLocal = fake.slice(0, fake.lastIndexOf(sign));
     // The leak check reads the address without the separators before its first letter or digit (`-team@`). Where the
     // host was read shorter than it might go (`yahoo.com%2Emx@other.example`), the longer reading counts too.
     // Every mailbox the local part holds counts: the whole of it and what follows each separator in it
-    // (`cedar.example+info` holds `info`), as an address glued after another one reads. The known addresses are looked
-    // up by host, each mailbox the local part could end in no longer than the longest known one there, so neither a
-    // long local part nor a long known list costs more than reading the local part.
+    // (`cedar.example+info` holds `info`, `+info` holds `+info` and `info`), as an address glued after another one
+    // reads. The known mailboxes at the host are read from the local part's last character back, one character at a
+    // time, and the reading stops at the first one no known mailbox there has, so neither a long local part, a long
+    // known mailbox nor a long known list costs more than reading the local part once.
     const lowerLocal = local.toLowerCase();
     const boxes = new Set<string>();
-    const known = (host: string | undefined): void => {
+    /** The known mailboxes at `host` that `text` ends in, each starting `text` or after a separator in it. */
+    const endings = (text: string, host: string | undefined, found: (box: string) => void): void => {
       if (host === undefined) return;
-      const at = (this.heldBoxes ??= Surrogates.boxesByHost(this.opts.heldEmails)).get(host.toLowerCase());
-      if (!at) return;
-      for (let i = lowerLocal.length - 1; i >= 0 && lowerLocal.length - i <= at.longest; i--) {
-        if (!/[a-z0-9]/.test(lowerLocal[i] as string) || (i > 0 && /[a-z0-9]/.test(lowerLocal[i - 1] as string))) continue;
-        const box = lowerLocal.slice(i);
-        if (at.boxes.has(box)) boxes.add(box);
+      let node = (this.heldBoxes ??= Surrogates.boxesByHost(this.opts.heldEmails)).get(host.toLowerCase());
+      for (let i = text.length - 1; node && i >= 0; i--) {
+        node = node.next.get(text[i] as string);
+        if (node?.box !== undefined && (i === 0 || !/[a-z0-9]/.test(text[i - 1] as string))) found(node.box);
       }
     };
-    known(dom);
-    known(fullHost);
+    endings(lowerLocal, dom, (box) => boxes.add(box));
+    endings(lowerLocal, fullHost, (box) => boxes.add(box));
     // No known mailbox the local part holds is kept in the fake where the fake keeps the local part, or the end of
     // it, as written (`dana+info` gives `prescott+info`, `info` a role word): the longest one kept gets a fake word for
     // each word of it, and the words before it stay as the fake has them, so a long local part does not grow.
-    const kept = [...boxes].filter((box) => {
-      const lower = fakeLocal.toLowerCase();
-      return lower.endsWith(box) && (lower.length === box.length || !/[a-z0-9]/.test(lower[lower.length - box.length - 1] as string));
-    });
-    if (kept.length) {
-      const tail = Math.max(...kept.map((box) => box.length));
+    let tail = 0;
+    if (boxes.size) {
+      const lowerFake = fakeLocal.toLowerCase();
+      const kept = (box: string): void => {
+        if (boxes.has(box)) tail = Math.max(tail, box.length);
+      };
+      endings(lowerFake, dom, kept);
+      endings(lowerFake, fullHost, kept);
+    }
+    if (tail) {
       fakeLocal = fakeLocal.slice(0, fakeLocal.length - tail) + fakeLocal.slice(fakeLocal.length - tail).replace(/\p{L}[\p{L}\p{M}]*|\d+/gu, (run) => (/\d/.test(run) ? this.digitsLike(run, false) : this.localWord(run.toLowerCase(), lang)));
       const host = this.opts.isAllowedHost(dom.toLowerCase()) ? (N.unownableMailbox(fakeLocal, dom) ? dom : this.providerHost(dom)) : whole ? this.wholeHost(dom, lang) : this.domain(dom, lang);
       fake = `${fakeLocal}${sign}${host}`;
@@ -1359,18 +1383,26 @@ export class Surrogates {
     return this.writtenLocal(written, fakeLocal) + sign + host;
   }
 
-  /** The mailboxes of `emails` (`box@host`, lower case) by host, with the longest mailbox at each host. */
-  private static boxesByHost(emails: ReadonlySet<string> | undefined): Map<string, { boxes: Set<string>; longest: number }> {
-    const out = new Map<string, { boxes: Set<string>; longest: number }>();
+  /**
+   * The mailboxes of `emails` (`box@host`, lower case) by host, each host's
+   * as a tree read from a mailbox's last character back: a node holds the
+   * mailbox that ends there, if any.
+   */
+  private static boxesByHost(emails: ReadonlySet<string> | undefined): Map<string, BoxNode> {
+    const out = new Map<string, BoxNode>();
     for (const address of emails ?? []) {
       const at = address.lastIndexOf('@');
       if (at <= 0) continue;
       const host = address.slice(at + 1);
-      const box = address.slice(0, at);
-      let entry = out.get(host);
-      if (!entry) out.set(host, (entry = { boxes: new Set(), longest: 0 }));
-      entry.boxes.add(box);
-      entry.longest = Math.max(entry.longest, box.length);
+      let node: BoxNode | undefined = out.get(host);
+      if (!node) out.set(host, (node = { next: new Map() }));
+      for (let i = at - 1; i >= 0; i--) {
+        const ch = address[i] as string;
+        let child: BoxNode | undefined = node.next.get(ch);
+        if (!child) node.next.set(ch, (child = { next: new Map() }));
+        node = child;
+      }
+      node.box = address.slice(0, at);
     }
     return out;
   }
