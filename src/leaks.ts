@@ -4,7 +4,7 @@ import { dateKey, detectDates } from './dates.js';
 import { lowerCased, oneLetterPart, shortNamePart, stopWordValue, twoLetterStop, writtenAs } from './detect.js';
 import { foldLookalikes, skeleton } from './fold.js';
 import { TextLanguage } from './language.js';
-import { literalIndex } from './literal-index.js';
+import { literalIndex, literalLongest } from './literal-index.js';
 import { alternativesMatcher, flexAtoms, literalAtoms } from './match.js';
 import { gluedPrefixBefore, unspaced, wordEdges } from './script.js';
 import type { DateOrder, Kind, LeakHit, LeakReport, UnenforcedKnown } from './types.js';
@@ -59,6 +59,8 @@ export interface LeakInput {
 
 const norm = (s: string): string => skeleton(foldLookalikes(s)).text;
 const WORD = /[\p{L}\p{N}_]/u;
+/** Whether a value of `kind`, as `norm` writes it, counts only as a whole word: a name always, anything else under five characters. */
+const wholeWordOf = (kind: Kind, n: string): boolean => kind === 'person' || n.length < 5;
 
 /** Every occurrence of a plain deny entry, including overlapping copies. */
 function* occurrences(hay: string, needle: string): Generator<number> {
@@ -197,7 +199,7 @@ function prepare(all: Original[], deny: string[]): Prepared {
     // A known value of two characters or more is checked as given, in any case.
     const known = o.known === true && ([...n].length >= 2 || exact !== undefined);
     if (short && !known && !namePart && !(n.length > 0 && [...n].every(unspaced))) continue;
-    const w: WordValue = { rule: 'word', kind: o.kind, n, wholeWord: o.kind === 'person' || n.length < 5, capitalised: namePart && short && !known, exact, cased: o.cased === true };
+    const w: WordValue = { rule: 'word', kind: o.kind, n, wholeWord: wholeWordOf(o.kind, n), capitalised: namePart && short && !known, exact, cased: o.cased === true };
     const rule = `${w.kind}|${w.wholeWord ? 'word' : ''}|${w.capitalised ? 'cap' : ''}|${w.exact ?? ''}|${n}`;
     const same = rules.get(rule);
     if (same?.rule === 'word') {
@@ -224,6 +226,42 @@ function prepare(all: Original[], deny: string[]): Prepared {
     }
   }
   return out;
+}
+
+/**
+ * Where the leak check finds any of `hosts` in `text`, by the rule it reports
+ * a `domain` original under: the accent-free, lower-case form, anywhere in the
+ * text from five characters on (`pre-quorvex.example`), as a whole word below.
+ * Offsets are in `text`. Where two overlap the one that starts first wins, and
+ * at one start the longest. Built once. What it holds for a text is one number
+ * for each place of it; the reading still visits every host that ends at each
+ * place, so where many known hosts overlap (`al.al.al` with `al.al` and
+ * `al.al.al` both held) it costs the text's length times the hosts that end
+ * at one place, as 0.6.0's leak check does.
+ */
+export function hostFinder(hosts: Iterable<string>): (text: string) => Array<[number, number]> {
+  const values = [...new Set([...hosts].map((h) => norm(h).trim()).filter(Boolean))];
+  if (values.length === 0) return () => [];
+  // Only the longest host at each start is held as the text is read, so what is held grows with the text, not with
+  // the text times the hosts that overlap in it; visiting those overlapping hosts is still done once each.
+  const find = literalLongest(values, (index, i, hay) => {
+    const n = values[index] as string;
+    return hasEdges(hay, n, i, wholeWordOf('domain', n));
+  });
+  return (text) => {
+    const sk = skeleton(foldLookalikes(text));
+    const ends = find(sk.text);
+    const at = (i: number): number => sk.from[i] ?? i;
+    const out: Array<[number, number]> = [];
+    let last = 0;
+    for (let i = 0; i < ends.length; i++) {
+      const e = ends[i] as number;
+      if (e < 0 || i < last) continue;
+      out.push([at(i), at(e - 1) + 1]);
+      last = e;
+    }
+    return out;
+  };
 }
 
 function scan(input: LeakInput, prep: Prepared): LeakReport {

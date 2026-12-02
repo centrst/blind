@@ -10,6 +10,7 @@ import { TextLanguage } from './language.js';
 import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
 import { BlindError, isBlindErrorKind, type BlindErrorKind } from './errors.js';
+import { matches } from './matches.js';
 
 export const PRIORITY = {
   url: 100,
@@ -105,15 +106,83 @@ const ORG_WORD = new RegExp(
   'u',
 );
 
+/**
+ * A legal form ending a sender name written entirely in capitals: `LTD`,
+ * `PTE. LTD.` (#80), after a space, a tab, or a no-break, figure, thin or
+ * narrow no-break space. `LLC` and `PLC` are not here: `ORG_WORD` makes such a
+ * sender a company first. It starts only where a run of spaces or a comma starts,
+ * as `ORG_SUFFIX` does, so a name with a long run of spaces is read once.
+ */
+const NAME_SPACE = String.raw`[ \t\u00a0\u2007\u2009\u202f]`;
+const CAPITALS_LEGAL_END = new RegExp(String.raw`(?<![\s,])(?:,${NAME_SPACE}*|${NAME_SPACE}+)(?:PTE\.?${NAME_SPACE}+LTD\.?|LTD\.?|LLP|INC\.?|GMBH|CORP\.?|PTE\.?|LIMITED)$`, 'u');
+
+/**
+ * Where a person span over a sender name ends: before a legal form it ends in
+ * when the name is written entirely in capitals (`"NORVALE KESTREL LTD"` is the
+ * person `NORVALE KESTREL`), so the legal form never becomes a person word,
+ * and before the spaces after it (`"NORVALE LTD "`). When the rest would be
+ * one letter or nothing (`"Q LTD"`) the name is kept whole.
+ */
+function personEnd(display: string, end: number): number {
+  if (display !== display.toUpperCase()) return end;
+  const name = display.trimEnd();
+  const m = CAPITALS_LEGAL_END.exec(name);
+  if (!m) return end;
+  const rest = name.slice(0, m.index).trim();
+  return [...rest.replace(/[^\p{L}]/gu, '')].length < 2 ? end : end - (display.length - m.index);
+}
+
 /** Reads address spans without looking for the display names beside them. */
-export function emailSpans(text: string): Span[] {
+export function emailSpans(text: string, stretches?: Span[]): Span[] {
   const out: Span[] = [];
-  for (const m of text.matchAll(EMAIL_RE)) {
+  for (const m of matches(EMAIL_RE, text)) {
     out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
   }
-  for (const m of text.matchAll(WRITTEN_EMAIL)) {
-    if (writtenMailbox(m)) out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email });
+  for (const m of matches(WRITTEN_EMAIL, text)) {
+    const span: Span = { start: m.index!, end: m.index! + m[0].length, kind: 'email', priority: PRIORITY.email };
+    // Every stretch the written-out pattern reads, an address or not, when asked for (see `writtenStretches`).
+    if (writtenMailbox(m)) {
+      out.push(span);
+      stretches?.push(span);
+    } else stretches?.push({ ...span, meta: NO_ADDRESS });
   }
+  return out;
+}
+
+/** The written-out address pattern without match indices, for `writtenStretches`. */
+const WRITTEN_STRETCH = new RegExp(WRITTEN_EMAIL.source, 'giu');
+/** The `meta` of a stretch `emailSpans` hands back that is no address (`Mara At harlow.org`). */
+export const NO_ADDRESS = 'no-address';
+
+const WRITTEN_STICKY = new RegExp(WRITTEN_EMAIL.source, 'iuy');
+
+/**
+ * The last place from `from` to before `to` where the written-out address
+ * pattern reads a stretch in `text`, or -1. A stream may end a piece at a
+ * space inside a stretch that is no address when the text after that space
+ * starts no stretch before the old one ends: then it is read from there as
+ * the whole text is. Each place is tried once, from the end back, so the
+ * search costs one pass over the stretch however many spaces it holds.
+ */
+export function lastWrittenStart(text: string, from: number, to: number): number {
+  for (let q = to - 1; q >= from; q--) {
+    WRITTEN_STICKY.lastIndex = q;
+    if (WRITTEN_STICKY.test(text)) return q;
+  }
+  return -1;
+}
+
+/**
+ * Every stretch the written-out address pattern reads in `text`, an address
+ * or not (`Meadow-consulting At harlow.org`, which is none). Each is read as
+ * one, so what comes after it is read from its end: a stream cuts no piece
+ * inside one, so each piece is read as the whole text is.
+ */
+export function writtenStretches(text: string): Span[] {
+  // `exec` on one copy without match indices: a stream calls this on every piece.
+  const out: Span[] = [];
+  WRITTEN_STRETCH.lastIndex = 0;
+  for (let m = WRITTEN_STRETCH.exec(text); m; m = WRITTEN_STRETCH.exec(text)) out.push({ start: m.index, end: m.index + m[0].length, kind: 'email', priority: PRIORITY.email });
   return out;
 }
 
@@ -147,7 +216,7 @@ export const emailDetector: Detector = {
         }
         const kind = ORG_WORD.test(display) || UNCASED_ORG.test(display) ? 'org' : 'person';
         if (ctx.isAllowedHost(host) && (kind === 'org' || personTokens(display).length < 2 || !personRun(display))) continue;
-        out.push({ start: s, end: e, kind, priority: PRIORITY.displayName });
+        out.push({ start: s, end: kind === 'person' ? personEnd(display, e) : e, kind, priority: PRIORITY.displayName });
       }
     }
     return out;
@@ -157,6 +226,22 @@ export const emailDetector: Detector = {
 const URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'\])}]+/gi;
 const URL_TRAILING = /[.,;:!?)\]]+$/;
 const BARE_HOST_RE = /(?<![\p{L}\p{N}\p{M}_.@%+\-])([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?![\p{L}\p{N}\p{M}_-]|\.[\p{L}\p{N}_-])(?::\d+)?(?:[/?#][^\s<>"'\])}]*)?/gu;
+
+/**
+ * Where a text writes a link blind can read: with a scheme or `www.`, or a host
+ * with a path, query or fragment after it (`other.example/?q=1`), as the
+ * cue and private-host readings of `urlDetector` and `privateHosts` take one.
+ * In order of their start, none inside another.
+ */
+export function linkRanges(text: string): Array<[number, number]> {
+  const all: Array<[number, number]> = [];
+  for (const m of text.matchAll(URL_RE)) all.push([m.index, m.index + m[0].length]);
+  for (const m of text.matchAll(BARE_HOST_RE)) if (m[0].length > (m[1] as string).length) all.push([m.index, m.index + m[0].length]);
+  all.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const out: Array<[number, number]> = [];
+  for (const r of all) if (!out.length || r[0] >= (out[out.length - 1] as [number, number])[1]) out.push(r);
+  return out;
+}
 
 const DOMAIN_CUE = /(?<![\p{L}\p{N}])(?:see|visit|website|web|visita|visite|sitio(?: web)?|here is the link|el enlace es)[ \t]*:?[ \t]+[("«“]?/giu;
 const DOMAIN_AFTER_CUE = new RegExp(BARE_HOST_RE.source, 'uy');
@@ -422,7 +507,7 @@ export const idDetector: Detector = {
       const [s, e] = [m.index, m.index + m[0].length];
       if (!/\d/.test(m[0]) || !technical(text, s, e)) continue;
       tech.push([s, e]);
-      if (skuAt(text, s, e)) out.push(...typedInSku(text, s, e));
+      if (skuAt(text, s, e)) for (const span of typedInSku(text, s, e)) out.push(span);
     }
     const digitsInTech = insideOf(tech);
     for (const m of text.matchAll(ID_DIGITS_RE)) {

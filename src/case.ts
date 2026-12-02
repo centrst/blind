@@ -37,34 +37,42 @@ export function caseLike(orig: string, fake: string): string {
 /**
  * `fake` first, then other letter cases of it: all lower, ALL CAPS, each word
  * capitalised, then one letter flipped at a time. Lower-cased they are all the
- * same fake, so a reply that changes the case still finds the value.
+ * same fake, so a reply that changes the case still finds the value. Each is
+ * made only when the one before it was taken, so a long fake costs one copy
+ * for each case tried, not one for each of its letters up front.
  */
 export function* caseVariants(fake: string): Generator<string> {
   const seen = new Set<string>();
-  const forms = [fake, fake.toLowerCase(), fake.toUpperCase(), fake.toLowerCase().replace(/(^|[\s.@-])(\p{L})/gu, (_m, a: string, b: string) => a + b.toUpperCase())];
+  function* fresh(f: string): Generator<string> {
+    if (seen.has(f)) return;
+    seen.add(f);
+    yield f;
+  }
+  yield* fresh(fake);
+  yield* fresh(fake.toLowerCase());
+  yield* fresh(fake.toUpperCase());
+  yield* fresh(fake.toLowerCase().replace(/(^|[\s.@-])(\p{L})/gu, (_m, a: string, b: string) => a + b.toUpperCase()));
   for (let i = 0; i < fake.length; i++) {
     const c = fake[i] as string;
     const flip = c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase();
-    if (flip !== c && flip.length === 1) forms.push(fake.slice(0, i) + flip + fake.slice(i + 1));
-  }
-  for (const f of forms) {
-    if (seen.has(f)) continue;
-    seen.add(f);
-    yield f;
+    if (flip !== c && flip.length === 1) yield* fresh(fake.slice(0, i) + flip + fake.slice(i + 1));
   }
   // Then every other capitalisation, so a value written in many cases still finds a free one.
-  const cased = [...fake].map((c, i) => ({ c, i })).filter(({ c }) => c.toLowerCase() !== c.toUpperCase() && c.toUpperCase().length === 1);
   const chars = [...fake.toLowerCase()];
-  if (chars.length !== [...fake].length || cased.length > 30) return;
+  if (chars.length !== [...fake].length) return;
+  const cased: number[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i] as string;
+    if (c.toLowerCase() === c.toUpperCase() || c.toUpperCase().length !== 1) continue;
+    cased.push(i);
+    if (cased.length > 30) return;
+  }
   for (let mask = 1; mask < 2 ** cased.length; mask++) {
     const out = chars.slice();
-    cased.forEach(({ i }, bit) => {
+    cased.forEach((i, bit) => {
       if (mask & (2 ** bit)) out[i] = (out[i] as string).toUpperCase();
     });
-    const f = out.join('');
-    if (seen.has(f)) continue;
-    seen.add(f);
-    yield f;
+    yield* fresh(out.join(''));
   }
 }
 

@@ -12,8 +12,9 @@ import { checkMapping, collisions, KINDS } from './mapping.js';
 import { placeholderLiterals, Placeholders, RandomFakes, REPLACE_MODES } from './replace.js';
 import { PairLog } from './pairlog.js';
 import { placeholderIdentities } from './identities.js';
-import { asciiLower, Surrogates } from './surrogates.js';
+import { asciiLower, splitHost, Surrogates } from './surrogates.js';
 import { findSuspects } from './suspects.js';
+import { labelCollisions } from './unblind.js';
 import type { BlindOptions, BlindResult, Collision, DetectContext, Kind, KnownKind, KnownValue, Mapping, Pair, ReplaceWith, Span } from './types.js';
 import { BlindError, checkLimit, guard, InputTooLargeError, MAX_TEXT_LENGTH } from './errors.js';
 
@@ -271,7 +272,47 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const log = new PairLog(mode === 'placeholder' ? [] : (prev?.pairs ?? []));
   // A fake follows the language of its value, or else of the text around it.
   const lang = new TextLanguage(folded, spansByText);
-  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call });
+  // The hosts the leak check will look for, so a link that writes one in its path or query gets it replaced there too.
+  // With each its registrable domain, which the mapping holds from now on: `tealcloud.example` of `sns.tealcloud.example`.
+  // A host found in the text is held only from three characters on, as the leak check looks for an unknown value
+  // only from there (`go` of `http://go/expenses` stays as written elsewhere, as on 0.6.0); a known one as given.
+  const heldHosts = new Set<string>();
+  const hold = (host: string | undefined, found: boolean): void => {
+    const h = host?.trim().toLowerCase().replace(/\.$/, '');
+    if (!h || isAllowedHost(h)) return;
+    for (const x of [h, splitHost(h).reg]) if (!found || [...x].length >= 3) heldHosts.add(x);
+  };
+  for (const k of known) if (k.kind === 'domain') hold(k.value, false);
+  active.forEach((spans, ti) => {
+    for (const s of spans) {
+      if (s.kind !== 'domain' && (keep.has('domain') || (s.kind !== 'email' && s.kind !== 'url'))) continue;
+      const real = stripInvisible((folded[ti] as string).slice(s.start, s.end));
+      hold(s.kind === 'domain' ? real : s.kind === 'email' ? emailHost(real) : urlHost(real), true);
+    }
+  });
+  // The addresses given in `known` (a carried pair is never an address: see `CARRIED`), which the leak check looks
+  // for even where blind would keep a role mailbox at a public provider as it stands: one written inside a link gets
+  // a fake there.
+  const heldEmails = new Set(known.filter((k) => k.kind === 'email').map((k) => canonicalEmail(k.value.trim()).toLowerCase()));
+  // The words a fake host label must not hold, or the leak check would find a real value inside the fake and withhold
+  // every text that writes it (`norvale-group.example` while `Mara Norvale` is real): every word of a person, and a
+  // value of any other kind that is one word (`Norvale`), a company also without its legal form (`Kestrel GmbH`), as
+  // the leak check looks for it; and as a whole label, the words of any value joined by hyphens (`Norvale-Group`).
+  // Found in this call or in `known`, the carried mapping's values among them. Read as the leak check reads them:
+  // look-alikes folded, hidden characters taken out, accents and other marks dropped before the words are split. A
+  // word of a longer company name or of an address or host is no hit on its own, so it stays allowed.
+  const realWords = new Set<string>();
+  const addWords = (value: string, kind: string): void => {
+    const words = asciiLower(detectionText(foldLookalikes(value)).text).match(/\p{L}+/gu) ?? [];
+    if (kind === 'person' || words.length === 1) for (const w of words) realWords.add(w);
+    if (words.length > 1) realWords.add(words.join('-'));
+    if (kind === 'org' && ORG_SUFFIX.test(value)) addWords(value.replace(ORG_SUFFIX, '').trim(), 'org-core');
+  };
+  for (const k of known) addWords(k.value, k.kind);
+  spansByText.forEach((spans, ti) => {
+    for (const s of spans) addWords((folded[ti] as string).slice(s.start, s.end), s.kind);
+  });
+  const sur = new Surrogates(root, { avoid, isAllowedHost, log, texts, lang: lang.call, heldHosts, heldEmails, realWords });
   // Placeholders already written in this call's texts or an earlier turn's keep their numbers to themselves.
   const literals = mode === 'placeholder' ? [...new Set([...(prev?.literals ?? []), ...placeholderLiterals([...texts, ...folded])])] : [];
   const placeholders = new Placeholders(mode === 'placeholder' ? (prev?.pairs ?? []) : [], literals);
@@ -437,7 +478,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     });
 
   // The known values follow the ones found in the texts, in the order the pairs have.
-  originals.push(...knownOriginals);
+  for (const o of knownOriginals) originals.push(o);
 
   const amountSpans = active.map((spans) => spans.filter((s) => s.kind === 'amount'));
   const amountOccs = amountSpans.map((spans) => spans.map((s) => s.meta as AmountOcc));
@@ -709,9 +750,24 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       if (own.has(p) && leaksIn(foldLookalikes(p.fake))) planCollisions.push({ kind: p.kind, index });
     });
   }
+  // A host label of an earlier turn that a text writes would come back as the real label (see `labelCollisions`).
+  // So would a label a host of this call writes among its labels, as blind's own detection found the host.
+  const callHosts = spansByText.flatMap((spans, ti) => spans.flatMap((s) => {
+    if (s.kind !== 'domain' && s.kind !== 'email' && s.kind !== 'url') return [];
+    const value = stripInvisible((folded[ti] as string).slice(s.start, s.end));
+    const host = s.kind === 'domain' ? value : s.kind === 'email' ? emailHost(value) : urlHost(value);
+    return host ? [host] : [];
+  }));
+  const labels = guard('blind', 'looking for host labels', () => labelCollisions(outTexts, callHosts, mapping));
   const shared = collisions(mapping);
   const listed = new Set(shared.map((c) => c.index));
-  const reported = [...shared, ...planCollisions.filter((c) => !listed.has(c.index))].sort((a, b) => a.index - b.index);
+  const reported = [...shared];
+  for (const c of [...planCollisions, ...labels]) {
+    if (listed.has(c.index)) continue;
+    listed.add(c.index);
+    reported.push(c);
+  }
+  reported.sort((a, b) => a.index - b.index);
   const identities = mode === 'placeholder' ? placeholderIdentities(texts, active, opts.known ?? [], mapping) : [];
   return { texts: outTexts, identities, mapping, leaks, replaced: counts, collisions: reported };
 }

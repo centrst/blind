@@ -314,6 +314,13 @@ export const IBAN_LENGTHS: Record<string, number> = {
 // Try each whitespace run once, rather than retrying at every space in it.
 export const ORG_SUFFIX = /(?<![\s,])(?:,[ \t]*|[ \t]+)(?:S\.?L\.?U?\.?|S\.?A\.?|S\.?L\.?P\.?|Inc\.?|L\.?L\.?C\.?|Ltd\.?|Limited|GmbH|Corp\.?|B\.?V\.?)$/i;
 
+/**
+ * Host labels the lists can draw that are ordinary words of their language
+ * (`centro-sur`, a region): blind never draws them, and unblind never gives
+ * one back, since a reply may mean the word.
+ */
+export const ORDINARY_LABELS: ReadonlySet<string> = new Set(['centro-norte', 'centro-sur']);
+
 /** The at sign, or the ways mail gets it encoded: %40 and HTML entities. */
 export const AT_SRC = String.raw`(?:@|%40|&#0*64;|&#x0*40;|&commat;)`;
 
