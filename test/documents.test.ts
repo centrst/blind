@@ -40,6 +40,8 @@ const documents = [
   'Order:|4512|:125 copies',
   'Issued to |Nara Solene Brumalta Valdoria Quillon|.',
   '|Gran Vía 14, piso 3, puerta 19, CP 28471 Valdoria|',
+  '|Gran Vía 14, piso 3, puerta 19, cp 28471 Valdoria|',
+  '|Gran Vía 14, piso 3, puerta 19, c.p. 28471 Valdoria|',
   'Policy number: |4512 7781 9921| copies',
   'Ref: |4512 3456| 2 copies',
   'Order: |4512| 30%',
@@ -747,4 +749,24 @@ it('C2: a price cannot merge two adjacent listed IDs', () => {
   expect(result.texts[0]).toBe('Ref: ' + result.texts[1] + '.' + result.texts[2] + ' ' + result.texts[3]);
   expect(result.leaks.ok).toBe(true);
   expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C2: filename tags keep the same reference as the original document', () => {
+  const tags = ['', '_v2', '_final', '_rev2', '_v12.pdf', '_v10', '_copia', '_v2_final'];
+  const texts = tags.map((tag) => 'Expediente: EXP-2026-7670' + tag);
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(tags.map((tag) => 'Expediente: [REDACTED_ID_1]' + tag));
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each([
+  ['Ref: AB12 3456.30%', 'Ref: [REDACTED_ID_1].30%'],
+  ['Ref: 00841 2027-03-19/927', 'Ref: [REDACTED_ID_1] [REDACTED_ID_2]'],
+  ['Ref: ES9297310630357129854623-12345678Z', 'Ref: [REDACTED_IBAN_1]-[REDACTED_ID_1]'],
+])('C2: separate document values stay protected in %s', (text, expected) => {
+  const result = blind([text], { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual([expected]);
+  expect(result.leaks.ok).toBe(true);
+  expect(unblind(result.texts[0]!, result.mapping).text).toBe(text);
 });

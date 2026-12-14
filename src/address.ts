@@ -104,7 +104,7 @@ const LOCALITY_PIECES: RegExp[] = [
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
   // The town and five-digit postcode can appear in either order.
-  new RegExp(`(?:C\\.?P\\.?:?${SP})?\\d{5}${SP}${TOWN}`, 'uy'),
+  new RegExp(`(?:[Cc]\\.?[Pp]\\.?:?${SP})?\\d{5}${SP}${TOWN}`, 'uy'),
   new RegExp(`${TOWN},?${SP}\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
   new RegExp(`(?:${US_REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),

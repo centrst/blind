@@ -542,14 +542,12 @@ export const idDetector: Detector = {
       if (!/[A-Za-z]/.test(t) && !(filename && /^\d+$/.test(t))) continue;
       if (/^[A-Za-z]\d-\d{4}$/.test(t)) continue; // Q4-2026
       alphanumeric.push({ start, end, kind: 'id', priority: PRIORITY.id });
-      // If the leading segment belongs to a stronger field (e.g. IBAN),
-      // retain the independent alphanumeric ID after a separator.
-      if (text[start - 1] === '_') {
-        const after = t.search(/[-/]/);
-        const tail = t.slice(after + 1);
-        if (after >= 0 && tail.length >= 6 && /[a-z]/i.test(tail) && (tail.match(/\d/g) ?? []).length >= 4) {
-          alphanumeric.push({ start: start + after + 1, end, kind: 'id', priority: PRIORITY.id });
-        }
+      // If a stronger field (e.g. IBAN) takes the leading segment,
+      // keep an independent ID after the separator as a fallback.
+      const split = text[start - 1] === '_' ? t.search(/[-/]/) : Math.max(t.lastIndexOf('-'), t.lastIndexOf('/'));
+      const tail = t.slice(split + 1);
+      if (split >= 0 && tail.length >= 6 && /[a-z]/i.test(tail) && (tail.match(/\d/g) ?? []).length >= 4) {
+        alphanumeric.push({ start: end - tail.length, end, kind: 'id', priority: PRIORITY.id });
       }
     }
     const digitsInTech = insideOf(tech);
@@ -638,12 +636,14 @@ function securityCodes(text: string, out: Span[]): void {
 }
 
 // Walk back over filename suffixes only while a complete id remains.
-function fileReference(raw: string, digits: number): string {
-  const dated = DATED_REFERENCE.exec(raw);
+function fileReference(raw: string, digits: number, file: boolean): string {
+  const dated = file && DATED_REFERENCE.exec(raw);
   if (dated) return dated[0];
   let cut = raw.length;
   for (const part of raw.split('_').reverse()) {
-    if (!/^[a-z]+\d?(?:-[a-z0-9]+)*$/i.test(part)) break;
+    // Without an extension only strip recognisable file tags.
+    if (!/^(?:(?:v|rev)\d+|final|copy|copia|signed)$/i.test(part)
+      && !(file && /^[a-z]+\d?(?:-[a-z0-9]+)*$/i.test(part))) break;
     digits -= part.match(/\d/g)?.length ?? 0;
     if (digits < 3) break;
     cut -= part.length + 1;
@@ -671,7 +671,19 @@ function labelledIds(text: string, out: Span[]): void {
     while (text[end] === ' ' && end + 1 < start + ID_WINDOW && !DATED_REFERENCE.test(token)) {
       ID_GROUP.lastIndex = end + 1;
       const group = ID_GROUP.exec(text)?.[0];
-      if (!group || !/\d/.test(group) || text[ID_GROUP.lastIndex] === '%') break;
+      if (!group || !/\d/.test(group)) break;
+      if (DATED_REFERENCE.test(group)) {
+        out.push({ start: end + 1, end: ID_GROUP.lastIndex, kind: 'id', priority: PRIORITY.labelledReference });
+        break;
+      }
+      if (text[ID_GROUP.lastIndex] === '%') {
+        const part = group.replace(/[./-]\d+$/, '');
+        if (part !== group && /\d/.test(part)) {
+          end += 1 + part.length;
+          digits += part.match(/\d/g)!.length;
+        }
+        break;
+      }
       AFTER_COUNT.lastIndex = ID_GROUP.lastIndex;
       if (digits >= 3 && /^\d{1,2}$/.test(group) && AFTER_COUNT.test(text)) break;
       end = ID_GROUP.lastIndex;
@@ -680,8 +692,7 @@ function labelledIds(text: string, out: Span[]): void {
     const raw = text.slice(start, end);
     if (digits < 3) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
-    const versioned = /[-/]/.test(raw) && /_v\d$/i.test(raw);
-    const value = file || versioned ? fileReference(raw, digits) : raw;
+    const value = file || raw.includes('_') ? fileReference(raw, digits, file) : raw;
     if (/^\d{1,2}:\d{2}$/.test(value)) continue;
     const priority = DATED_REFERENCE.test(value) ? PRIORITY.labelledReference : PRIORITY.labelledId;
     out.push({ start, end: start + value.length, kind: 'id', priority });
@@ -1820,7 +1831,7 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
   if (!spans.some((s) => s.kind === 'id' && s.priority !== PRIORITY.id && s.priority !== PRIORITY.typedId)) return spans;
   // A phone reading that cuts across a typed ID will lose. It must not
   // split a reference at the apparent country code before that ID.
-  const strong = spans.filter((s) => s.priority === PRIORITY.typedId || (s.priority ?? 0) >= PRIORITY.iban);
+  const strong = spans.filter((s) => (s.priority ?? 0) > PRIORITY.phone);
   const held = strong.length ? coverage(strong, text.length) : undefined;
   const listed = new Set(spans.filter((s) => s.kind === 'id' && s.priority === PRIORITY.known).map((s) => s.start));
   const fields = new Map<number, Span>();
