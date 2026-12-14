@@ -113,9 +113,9 @@ const LOCALITY_PIECES: RegExp[] = [
   new RegExp(`${TOWN},?${SP}(?:${US_REGION}${SP}${US_ZIP}|${REGION}${SP}${CA_POST})(?![\\p{L}\\p{N}])`, 'uy'),
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
-  // The town and five-digit postcode can appear in either order.
+  // The town and postcode can appear in either order.
   new RegExp(`(?:${TOWN},${SP})?(?:${CP})?\\d{5}${SP}${TOWN}`, 'uy'),
-  new RegExp(`${TOWN},?${SP}(?:${CP})?\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
+  new RegExp(`${TOWN},?${SP}(?:${CP})?${US_ZIP}(?![\\p{L}\\p{N}])`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
   new RegExp(`(?:${US_REGION}${SP}|${CP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
@@ -354,7 +354,7 @@ export function detectAddresses(text: string): AddressSpans {
         add(l.at, l.at + c.length);
         continue;
       }
-      if (end > 0 || LOCALITY_LINE.test(c) || UNIT_LINE.test(c) || (street && TOWN_LINE.test(c))) {
+      if (end > 0 || BLOCK_LINE.test(c) || UNIT_LINE.test(c) || (street && TOWN_LINE.test(c))) {
         add(l.at, l.at + (end > 0 ? end : c.length));
         street = true;
         continue;

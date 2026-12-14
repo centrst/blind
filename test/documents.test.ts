@@ -9,6 +9,7 @@ const documents = [
   'el numero de confrimacion es: |482|',
   'el número de confirmación es: |482|',
   'CVV: |482|',
+  'Ref: CVV2 |482|',
   'Confirmation code: |413 875|',
   'Confirmación: |7734 2291|',
   'Confirmation code: |8532  4421|.',
@@ -21,6 +22,7 @@ const documents = [
   'Stock: |2027/591734|.pdf',
   'Stock: |2027/59173|.pdf',
   'Stock: |2027/591734|',
+  '|77 Rowanvale Road, Valdoria, 78145-9837|',
   'Dirección: |Gran Vía 14, esc. 2|',
   'Dirección: |Gran Vía 14, Urb. Pinos 3|',
   'Dirección: |Gran Vía 14, Edif. Sol 2|',
@@ -345,8 +347,9 @@ it('C21: an unrelated mailbox cannot draw the unaccented spelling of a person fa
 
 it('C21: a carried card code does not split a version or a percentage', () => {
   const first = blind(['CVV: 482'], { seed: '42', replaceWith: 'placeholder' });
-  const result = blind(['Version 1.482.0, 482%.'], { mapping: first.mapping });
-  expect(result.texts).toEqual(['Version 1.482.0, 482%.']);
+  const prose = 'Version 1.482.0, 482%, 482 %, 482\t%, 482\u00a0%, 482\u202f%.';
+  const result = blind([prose], { mapping: first.mapping });
+  expect(result.texts).toEqual([prose]);
   expect(result.leaks.ok).toBe(true);
   expect(blind(['Repeat 482.'], { mapping: first.mapping }).texts).toEqual(['Repeat [REDACTED_ID_1].']);
 });
@@ -403,6 +406,13 @@ it.each(['2027-03-19/927', 'AB1234_CD5678', '37/891'])('C2: copy counts and file
     expect(result.leaks.ok).toBe(true);
     expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
   }
+});
+
+it('C2: patient and city labels distinguish the same word when either kind is kept', () => {
+  const texts = ['Patient: Valdoria', 'City: Valdoria'];
+  const opts = { seed: '42', replaceWith: 'placeholder' as const };
+  expect(blind(texts, { ...opts, keep: ['person'] }).texts).toEqual([texts[0], 'City: [REDACTED_PLACE_1]']);
+  expect(blind(texts, { ...opts, keep: ['place'] }).texts).toEqual(['Patient: [REDACTED_PERSON_1]', texts[1]]);
 });
 
 it('C2: a surname shared with a labelled town does not expose the rest of the town', () => {
@@ -496,9 +506,9 @@ it.each(['EX.2027-03-19/927', '2028/781459837', '781459837/92'])('C2: a phone or
   }
 });
 
-it('C21: listing an inferred place extends the saved match to lower case', () => {
+it.each(['Clearing', 'Ｃｌｅａｒｉｎｇ'])('C21: listing an inferred place as %s extends the saved match to lower case', (value) => {
   const first = blind(['Office: Clearing'], { seed: '42' });
-  const next = blind(['Clearing'], { mapping: first.mapping, known: [{ kind: 'place', value: 'Clearing' }] });
+  const next = blind(['Clearing'], { mapping: first.mapping, known: [{ kind: 'place', value }] });
   const result = blind(['clearing.'], { mapping: next.mapping });
   expect(result.texts[0]).toBe(next.texts[0]!.toLowerCase() + '.');
   expect(result.leaks.ok).toBe(true);
@@ -516,6 +526,17 @@ it('C21: a generated placeholder number is not a copy of a carried code', () => 
   const result = blind([texts.at(-1)!], { mapping: first.mapping });
   expect(result.texts).toEqual(['Ref: [REDACTED_ID_101]']);
   expect(result.leaks.ok).toBe(true);
+});
+
+it.each(['.', '-', '/'])('C2: %s before an explicit label separates two IDs while internal periods stay in the ID', (gap) => {
+  const texts = ['Ref:4512' + gap + 'Order:9981', 'Ref:4512', 'Order:9981', 'Ref: AC.log.842', 'Ref: AC.CVV.842'];
+  const r = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(r.texts).toEqual([
+    'Ref:[REDACTED_ID_1]' + gap + 'Order:[REDACTED_ID_2]', 'Ref:[REDACTED_ID_1]', 'Order:[REDACTED_ID_2]',
+    'Ref: [REDACTED_ID_3]', 'Ref: [REDACTED_ID_4]',
+  ]);
+  expect(r.texts.map((t) => unblind(t, r.mapping).text)).toEqual(texts);
+  expect(r.leaks.ok).toBe(true);
 });
 
 it('C21: a neighbouring dotted or multi-word label must not become part of a carried id', () => {

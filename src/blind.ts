@@ -23,6 +23,9 @@ const GEN_ORDER: Kind[] = ['person', 'org', 'place', 'domain', 'email', 'url', '
 const WORD_CH = /[\p{L}\p{N}\p{M}]/u;
 const GLUED = /\p{scx=Hangul}/u;
 
+// Compare names and places in the same form as the known-value matcher.
+const wordKey = (value: string): string => skeleton(foldLookalikes(value)).text;
+
 /**
  * Whether one of `skeletons` (text skeletons) writes `word` as a word of its own:
  * no letter or digit right before or after it. A word of a script without word
@@ -30,7 +33,7 @@ const GLUED = /\p{scx=Hangul}/u;
  * or Arabic word counts after a glued prefix (`לדוד`).
  */
 function writesWord(skeletons: readonly string[], word: string): boolean {
-  const w = skeleton(foldLookalikes(word)).text;
+  const w = wordKey(word);
   if (!w) return false;
   const anywhere = unspaced(w[0]) || GLUED.test(w);
   return skeletons.some((t) => {
@@ -206,7 +209,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const given: KnownValue[] = [...(opts.known ?? [])];
   const carried: (KnownValue & { locality?: true })[] = [];
   const localities = new Set<string>();
-  const listedPlaces = new Set(given.filter((k) => k.kind === 'place').map((k) => skeleton(k.value.trim()).text));
+  const listedPlaces = new Set(given.filter((k) => k.kind === 'place').map((k) => wordKey(k.value.trim())));
   for (const p of prev?.pairs ?? []) {
     const kind = CARRIED[p.kind];
     // A kept kind's value from an earlier pair (a host of a replaced address) stays as written, so it is not looked for.
@@ -334,8 +337,6 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     });
     // Known people get their fakes up front, so slugs and email locals can use them,
     // in the language around the first name of theirs the text writes.
-    // Compared folded and on the skeleton, as the matcher found them: `Ивaн` in a folded text is `Иван`.
-    const word = (t: string): string => skeleton(foldLookalikes(t)).text;
     // Each word of a person span, with the first span that writes it, in text and span order.
     const firstSpan = new Map<string, { order: number; ti: number; start: number }>();
     let order = 0;
@@ -343,7 +344,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       for (const s of spans) {
         if (s.kind !== 'person') continue;
         for (const t of personTokens((folded[ti] as string).slice(s.start, s.end))) {
-          const w = word(t);
+          const w = wordKey(t);
           if (!firstSpan.has(w)) firstSpan.set(w, { order, ti, start: s.start });
         }
         order++;
@@ -353,7 +354,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     const firstSeen = (value: string): Lang => {
       let first: { order: number; ti: number; start: number } | undefined;
       for (const t of personTokens(value)) {
-        const at = firstSpan.get(word(t));
+        const at = firstSpan.get(wordKey(t));
         if (at && (!first || at.order < first.order)) first = at;
       }
       return first ? lang.at(first.ti, first.start) : lang.call;
@@ -736,7 +737,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     if (seenPair.has(k)) continue;
     seenPair.add(k);
     if (p.kind !== 'place' || (!p.locality && !localities.has(p.real))) pairs.push(p);
-    else if (listedPlaces.has(skeleton(p.real).text)) pairs.push({ kind: p.kind, real: p.real, fake: p.fake });
+    else if (listedPlaces.has(wordKey(p.real))) pairs.push({ kind: p.kind, real: p.real, fake: p.fake });
     else pairs.push({ ...p, locality: true });
   }
 

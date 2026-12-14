@@ -625,11 +625,11 @@ const LABELLED_ID_RE = new RegExp(
 );
 // Stop at the extension during the scan. Reading past it and then restarting at
 // each attachment makes a chain of filenames cost its length squared.
-const FIELD_START = new RegExp(String.raw`(?:${ID_LABEL}:|cv[vc]2?\b)`, 'iuy');
+const FIELD_START = new RegExp(String.raw`(?:(?:${ID_LABEL})[ \t]*[:#=]|cv[vc]2?(?=[ \t:#=]))`, 'iuy');
 const ID_WINDOW = 24;
 const AFTER_COUNT = /[ \t]+(?:copies|copias|times|veces)\b/iy;
-const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?=\d{3})(?!\d+(?:%|${AFTER_COUNT.source})))[a-z0-9]+)*`, 'iuy');
-const ID_GROUP = new RegExp(String.raw`(?!cv[vc]2\b|\d{1,2}:\d{2}\b)[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[-./][a-z0-9]+)*(?![\p{L}\p{N}])`, 'iuy');
+const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?=\d{3})(?!\d+(?:%|${AFTER_COUNT.source})))(?!${FIELD_START.source})[a-z0-9]+)*`, 'iuy');
+const ID_GROUP = new RegExp(String.raw`(?!cv[vc]2\b|\d{1,2}:\d{2}\b)[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[-./](?!${FIELD_START.source})[a-z0-9]+)*(?![\p{L}\p{N}])`, 'iuy');
 
 const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
 
@@ -792,7 +792,7 @@ const CALENDAR_WORDS = new Set([...EN_MONTHS, ...ES_MONTHS, ...WEEKDAYS]);
 const LOCATION_FIELDS = phrases('City\nTown\nOffice\nLocation\nCiudad\nLocalidad\nUbicación\nUbicacion');
 const LOCATION_CUES = phrases('Oficina de\nOficina tributaria de\nRevenue office of\nTax office of\nAyuntamiento de\nLocated in\nEstamos en\nShips to\nClinic in\nObra en\nObra de');
 const LOCALITY_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:(?:${LOCATION_FIELDS})[ \t]*:|${LOCATION_CUES}|(?<weak>${phrases('In\nFrom\nEn\nDesde')}))[ \t]+(?<town>${cueRun(4)})(?![\p{L}\p{N}])`,
+  String.raw`(?<![\p{L}\p{N}])(?:(?<label>${LOCATION_FIELDS})[ \t]*:|${LOCATION_CUES}|(?<weak>${phrases('In\nFrom\nEn\nDesde')}))[ \t]+(?<town>${cueRun(4)})(?![\p{L}\p{N}])`,
   'gdu',
 );
 
@@ -805,9 +805,9 @@ function localities(text: string, spans: Span[]): string[] {
     const [start, end] = m.indices!.groups!.town!;
     taken ??= coverage(spans, text.length);
     const town = m.groups!.town!;
-    // Preserve a recipient's identity, but a shared surname alone should
-    // not block a full labelled town.
-    if (covered(taken, start, end) && (m.groups!.weak || runWords(town).every(({ at }) => taken![start + at]))) continue;
+    // A city label can distinguish a town from a person with the same name.
+    // Weaker cues like "ships to" defer to an existing recipient.
+    if (!m.groups!.label && covered(taken, start, end) && (m.groups!.weak || runWords(town).every(({ at }) => taken![start + at]))) continue;
     if (CALENDAR_WORDS.has(foldWord(town)) || !personRun(town)) continue;
     if (m.groups!.weak) {
       if (/^(?:Person|English|Spanish|Español|Inglés|Python|Windows|Chrome|Safari|Firefox|Edge)$/i.test(town)) continue;
@@ -841,11 +841,13 @@ function repeatLocalities(texts: string[], found: Span[][]): void {
       const start = sk.from[a]!;
       const end = pastMarks(text, sk.from[b - 1]! + 1);
       if (lowerCased(text.slice(start, end))) continue;
-      // A town may contain a shared surname. Never cut into a longer name.
+      // Keep explicitly cued names. A bare mention or a known surname
+      // inside a longer town can yield to the place.
       while (next < spans.length && spans[next]!.end <= start) next++;
       let j = next;
       while (j < spans.length && spans[j]!.start < end) j++;
-      if (spans.slice(next, j).some((hit) => hit.kind !== 'person' || hit.start < start || hit.end > end)) continue;
+      if (spans.slice(next, j).some((hit) => hit.kind !== 'person' || hit.start < start || hit.end > end
+        || (hit.priority !== PRIORITY.mention && hit.priority !== PRIORITY.known))) continue;
       copies.push({ start, end, kind: 'place', priority: PRIORITY.known, meta: LOCALITY });
     }
     if (copies.length) found[i] = resolveSpans([...found[i]!, ...copies]);
@@ -1910,7 +1912,10 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
         && /^(?:-(?:[a-z]{2,}|(?:v|rev)\d+|\d{1,2}))*$/i.test(text.slice(s.end, generic.end));
       // A generic token can contain more fields than the listed reference.
       const twoListed = listed.has(generic.start) && (s.start > generic.start || (s.end < generic.end && listed.has(s.end + 1)));
-      if (!file && !twoListed) generic.priority = Math.min(PRIORITY.known, s.priority!);
+      // The generic scan also reads across "-" and "/" into a following label.
+      FIELD_START.lastIndex = s.end + 1;
+      const nextLabel = s.end < generic.end && FIELD_START.test(text);
+      if (!file && !twoListed && !nextLabel) generic.priority = Math.min(PRIORITY.known, s.priority!);
     }
     if ((fields.get(s.start)?.end ?? 0) >= s.end) continue;
     if (s.priority !== PRIORITY.known && (fields.size || listed.size)) separateFields(text, s, fields, listed);
@@ -1927,7 +1932,7 @@ export function numberPart(text: string, start: number, end: number): boolean {
   // a longer slash date is the exception.
   const around = text.slice(Math.max(0, start - 2), start);
   const next = text.slice(end, end + 2);
-  return /\d\.$/.test(around) || /^(?:%|\.\d)/.test(next)
+  return /\d\.$/.test(around) || /^\.\d/.test(next) || /^[ \t\u00a0\u202f]*%/.test(text.slice(end))
     || (text[start + 2] === '/' && end - start >= 5 && (/\d\/$/.test(around) || /^\/\d/.test(next)));
 }
 

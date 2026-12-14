@@ -239,6 +239,14 @@ describe('postal addresses', () => {
     }
   });
 
+  it('C59: a known lowercase town in a labelled block keeps its state and postcode covered', () => {
+    const text = 'Ship to: 77 Rowanvale Road\ncase hollow, OR 97399';
+    const r = blind([text], { seed: 'known', replaceWith: 'placeholder', known: [{ kind: 'place', value: 'case hollow' }] });
+    expect(r.texts).toEqual(['Ship to: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]']);
+    expect(r.leaks.ok).toBe(true);
+    expect(unblind(r.texts[0]!, r.mapping).text).toBe(text);
+  });
+
   it('C59: a known town inside an address does not leave the rest of the address behind', () => {
     const text = 'Please send it to 4417 Larkspur Hollow Rd, Brookhaven, OR 97399 by Friday.';
     const r = blind([text], { seed: 'known', now: NOW, known: [{ kind: 'place', value: 'Brookhaven' }], replaceWith: 'placeholder' });
@@ -270,6 +278,7 @@ describe('postal addresses', () => {
       },
     };
     const r = blind([RECEIPT], { seed: 'left', now: NOW, detectors: [unit] });
+    expect(r.mapping.pairs).toContainEqual(expect.objectContaining({ kind: 'id', real: '2B' }));
     expect(r.texts[0]).not.toContain('4417 Larkspur');
     expect(r.leaks.ok).toBe(true);
     expect(unblind(r.texts[0]!, r.mapping).text).toBe(RECEIPT);
