@@ -1023,3 +1023,13 @@ it.each(['2026/54321', '451.892', 'A3-B4', 'AB+54321'])('C2: the reference %s be
     }
   }
 });
+
+it.each(['PO 11728', 'Gate code 4471', 'Order 88412'])('C59: a town without a postcode remains part of a labelled address after %s', (field) => {
+  for (const town of ['Case Hollow', 'Torrebruna']) {
+    const input = 'Ship to: 77 Rowanvale Road\n' + field + '\n' + town + '\nThanks';
+    const result = blind([input], { seed: '42', replaceWith: 'placeholder' });
+    expect(result.texts[0]).toBe('Ship to: [REDACTED_PLACE_1]\n' + field.slice(0, field.lastIndexOf(' ') + 1) + '[REDACTED_ID_1]\n[REDACTED_PLACE_2]\nThanks');
+    expect(result.leaks.ok).toBe(true);
+    expect(unblind(result.texts[0]!, result.mapping).text).toBe(input);
+  }
+});

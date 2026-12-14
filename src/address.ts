@@ -350,7 +350,7 @@ export function detectAddresses(text: string): AddressSpans {
       // A reference can sit between the street and the postcode. Resume
       // only at a recognised locality, never at an arbitrary numeric line.
       if (afterField) {
-        if (!BLOCK_LINE.test(c)) break;
+        if (!BLOCK_LINE.test(c) && (!TOWN_LINE.test(c) || SIGN_OFF.has(c.toLowerCase()))) break;
         add(l.at, l.at + c.length);
         continue;
       }
