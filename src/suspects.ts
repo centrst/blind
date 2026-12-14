@@ -5,9 +5,10 @@
  * addresses. It finds what no detector found, so it is wide on purpose and
  * flags ordinary words too. A reviewer clears those with `allow`.
  */
-import { EN_MONTHS, ES_MONTHS } from './dates.js';
+import { EN_MONTHS, ES_MONTHS, WEEKDAYS } from './dates.js';
 import { foldLookalikes, skeleton } from './fold.js';
 import { DEFAULT_ALLOW_DOMAINS, FUNCTION_WORDS, PARTICLES } from './names.js';
+import { gluedPrefixBefore } from './script.js';
 import type { Span, Suspect, SuspectKind } from './types.js';
 
 const words = (s: string): string[] => s.trim().split(/\s+/);
@@ -23,11 +24,10 @@ const COMMON = new Set([
   ...PARTICLES,
   ...EN_MONTHS,
   ...ES_MONTHS,
+  ...WEEKDAYS,
   // A public platform signs its mail with its name (`From: Booksy`).
   ...DEFAULT_ALLOW_DOMAINS.map((d) => d.split('.')[0] as string),
   ...words(`
-    monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun
-    lunes martes miercoles jueves viernes sabado domingo
     from to cc bcc subject date re fw fwd sent asunto de para fecha enviado
     mr mrs ms dr sr sra srta don dona
     dear hi hello hola regards best thanks thank cheers estimado estimada gracias saludos un abrazo
@@ -75,6 +75,26 @@ const SPELLED_ADDRESS = new RegExp(String.raw`(?<=[\p{L}\p{N}._\-\u0000][ \t]{0,
 /** A base64 run reads as one when it mixes cases and digits, or pads with `=`: a long plain word does neither. */
 const base64Like = (s: string): boolean => /=$/.test(s) || (/[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s));
 
+// Hebrew and Arabic have no capitals. A word repeated behind different
+// grammatical prefixes is worth reviewing. Check the same prefixes as known names.
+function repeatedWords(text: string, add: (kind: SuspectKind, start: number, end: number) => void): void {
+  const groups = new Map<string, Array<{ word: string; start: number }>>();
+  for (const m of text.matchAll(/[\p{Script=Hebrew}\p{Script=Arabic}]{4,}/gu)) {
+    const word = m[0];
+    for (let n = 0; n <= 3 && word.length - n >= 4; n++) {
+      const stem = word.slice(n);
+      if (n && !gluedPrefixBefore(text, m.index + n, stem)) continue;
+      const group = groups.get(stem) ?? [];
+      group.push({ word, start: m.index });
+      groups.set(stem, group);
+    }
+  }
+  for (const group of groups.values()) {
+    if (!group.some((entry) => entry.word !== group[0]!.word)) continue;
+    for (const { word, start } of group) add('name', start, start + word.length);
+  }
+}
+
 /**
  * What `blind` would leave as written in each text that still looks private.
  * `spans` are the spans blind replaces in each text, `allow` the values a
@@ -118,6 +138,7 @@ export function findSuspects(texts: readonly string[], spans: readonly Span[][],
       if (m[0].replace(/\D/g, '').length >= 5) add('number', m.index, m.index + m[0].length);
     }
     const text = masked();
+    repeatedWords(text, add);
     for (const m of text.matchAll(NAME_RUN)) nameSuspects(text, m[0], m.index, add);
     // One at a time: spreading a long list into `push` passes it as arguments, past the engine's limit.
     for (const f of found.sort((a, b) => a.start - b.start)) out.push(f);

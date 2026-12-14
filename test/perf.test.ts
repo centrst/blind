@@ -218,3 +218,25 @@ describe.skipIf(process.env.BLIND_SKIP_PERF)('time against the size of known', (
     expect(fast, `blind ${fast.toFixed(3)} s, one pattern per entry ${every.toFixed(3)} s`).toBeLessThanOrEqual(every / 4);
   });
 });
+
+it('C41: dense reference lists, near matches and chained filenames finish within the process deadline', () => {
+  const script = `
+    import { builtinDetectors, contextDetector, findSpans } from './dist/detect.js';
+    import { blind } from './dist/index.js';
+    const rows = Array.from({ length: 20000 }, (_, i) => 'Ref: ' + (3214000 + i)).join('\\n');
+    const result = blind([rows], { seed: '42', replaceWith: 'placeholder' });
+    if (!result.leaks.ok || result.mapping.pairs.length !== 20000) throw new Error('incomplete reference list');
+    const chain = 'Ref:QX842.pdf-'.repeat(16000);
+    if (contextDetector.detect(chain).length !== 16000) throw new Error('incomplete filename chain');
+    const prefix = 'A'.repeat(65000);
+    const text = 'Ref: ' + prefix + '123 ' + prefix + '124';
+    const [spans] = findSpans([text], { dateOrder: 'dmy', isAllowedHost: () => false }, builtinDetectors);
+    process.stdout.write(JSON.stringify(spans.map(({ start, end }) => [start, end])));
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: ROOT, encoding: 'utf8', timeout: 5000,
+  });
+  expect(result.error?.message).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe('[[5,65008]]');
+});

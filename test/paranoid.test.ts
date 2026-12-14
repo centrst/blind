@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { IO } from '../src/cli/io.js';
 import { blindMain } from '../src/cli/run-blind.js';
 import { assertNoLeaks, blind, BlindError, LeakError } from '../src/index.js';
+import { findSuspects } from '../src/suspects.js';
 import type { Suspect } from '../src/types.js';
 import { loadAdversarial } from './support/adversarial.js';
 import { FIXED_NOW, loadCorpus, survives } from './support/corpus.js';
@@ -13,7 +14,7 @@ import { FIXED_NOW, loadCorpus, survives } from './support/corpus.js';
 const NOTE = [
   'Nos vemos con Lucía,',
   'Patient Ana Ruiz was seen on Tuesday and sent home.',
-  'Reference 123 45 6789 is on the form. Follow @AnaRuiz_Design for updates.',
+  'The number 123 45 6789 is on the form. Follow @AnaRuiz_Design for updates.',
   'Write to ana at gestoria dot invalid before Friday.',
   'Payload: UGFyYSBBbmEgUnVpeg==',
 ].join('\n');
@@ -129,6 +130,28 @@ describe('paranoid mode', () => {
     expect(many.leaks.suspects).toHaveLength(150_000);
   });
 
+  it.each(['לנוריתא ונוריתא לנוריתא', 'لنيرافا ونيرافا لنيرافا'])('C50: differing prefixes flag every occurrence in %s', (text) => {
+    const words = text.split(' ');
+    const result = blind([text], { seed: 'p', paranoid: true });
+    expect(slices(text, result.leaks.suspects ?? [])).toEqual(words.map((word) => 'name:' + word));
+    expect(findSuspects([words[0] + ' ' + words[0]], [[]], [])).toEqual([]);
+  });
+
+  it('C52: the sweep alone flags at least 97% of annotated places before detection', () => {
+    // Keep a large control sample as the detectors leave fewer places behind.
+    let total = 0;
+    let flagged = 0;
+    for (const { parsed: { text, spans } } of loadCorpus()) {
+      const suspects = findSuspects([text], [[]], []);
+      for (const place of spans.filter((s) => s.kind === 'place')) {
+        total++;
+        if (suspects.some((s) => s.start < place.end && place.start < s.end)) flagged++;
+      }
+    }
+    expect(total).toBeGreaterThan(150);
+    expect(flagged / total).toBeGreaterThanOrEqual(0.97);
+  });
+
   it('C52: flags at least 97% of the annotated corpus values that survive in the blind text, in bare and known mode, and misses at most 9 and 2 of them', () => {
     for (const mode of ['bare', 'known'] as const) {
       let survivors = 0;
@@ -144,10 +167,7 @@ describe('paranoid mode', () => {
           if ((res.leaks.suspects ?? []).some((s) => s.start < a.end && a.start < s.end)) flagged++;
         }
       }
-      // Enough survivors for the share to mean something. Detection that finds more leaves fewer behind.
-      expect(survivors, mode).toBeGreaterThan(150);
       expect(flagged / survivors, mode).toBeGreaterThanOrEqual(0.97);
-      // The misses themselves, which the README names: Hebrew and Arabic names, a place alone on a line, a title.
       expect(survivors - flagged, mode).toBeLessThanOrEqual(mode === 'bare' ? 9 : 2);
     }
   });
@@ -163,7 +183,7 @@ describe('paranoid mode', () => {
       }
     }
     expect(caught.sort()).toEqual([
-      'E3', 'E4', 'F13', 'F14', 'O3', 'S6', 'X7', 'X8', 'X15', 'X17',
+      'E3', 'E4', 'F13', 'F14b', 'O3', 'S6', 'X7', 'X8', 'X15', 'X17',
       'G6', 'G8', 'G10', 'G15', 'G16', 'G18', 'G19', 'G21', 'G22', 'G24', 'G25', 'G26', 'G27', 'G29',
     ].sort());
   });

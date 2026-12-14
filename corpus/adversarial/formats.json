@@ -136,8 +136,18 @@
   },
   {
     "id": "F14",
-    "title": "SSN written with spaces and no label",
+    "title": "SSN written with spaces after a reference label",
     "text": "Reference 123 45 6789 is on the form.",
+    "secrets": [
+      "123 45 6789"
+    ],
+    "expect": "replaced",
+    "seed": "adv"
+  },
+  {
+    "id": "F14b",
+    "title": "SSN written with spaces and no label",
+    "text": "The number 123 45 6789 is on the form.",
     "secrets": [
       "123 45 6789"
     ],

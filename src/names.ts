@@ -341,3 +341,60 @@ export function unownableMailbox(local: string, host: string): boolean {
   if (RESERVED_HOST.test(h)) return true;
   return GMAIL.has(h) ? /[_-]/.test(local.split('+')[0] as string) : !local.includes('"') && local.includes('..');
 }
+
+/** Sign-offs mark the end of an address and can introduce a sender. */
+export const CLOSINGS = `
+  Regards
+  Kind regards
+  Best regards
+  Warm regards
+  Warmest regards
+  With regards
+  Many thanks
+  Best wishes
+  All the best
+  Best
+  Thanks
+  Thanks again
+  Thank you
+  Cheers
+  Sincerely
+  Yours sincerely
+  Yours faithfully
+  Yours truly
+  Respectfully
+  Take care
+  Saludos
+  Saludos cordiales
+  Un saludo
+  Un cordial saludo
+  Cordiales saludos
+  Atentamente
+  Cordialmente
+  Gracias
+  Muchas gracias
+  Un abrazo
+  Abrazos
+`;
+
+/** Document labels cannot start a town in the preceding postal address. */
+export const ID_LABEL = [
+  String.raw`DNI`, String.raw`NIE`, String.raw`NIF`, String.raw`CIF`, String.raw`NSS`, String.raw`SSN(?:[ \t]+is\b)?`,
+  String.raw`(?:social security|seguridad social)(?:[ \t]+(?:number|n[º°o]\.?|número))?`,
+  String.raw`passport(?:[ \t]+(?:no\.?|number|#))?`, String.raw`pasaporte`,
+  String.raw`(?:driver'?s?[ \t]+)?licen[cs]e(?:[ \t]+(?:no\.?|number|#))`, String.raw`carn[eé]t?[ \t]+de[ \t]+conducir`,
+  String.raw`(?:tax|taxpayer|patient|member|customer|client|employee|policy|account)[ \t]+(?:id|no\.?|number|#)`,
+  String.raw`n(?:[º°o]\.?|[uú]mero)[ \t]+de[ \t]+(?:cliente|socio|p[oó]liza|cuenta|afiliaci[oó]n|expediente|historia|siniestro)`,
+  String.raw`póliza|poliza|N\.?H\.?C\.?|historia[ \t]+clínica|expediente|exp\.|siniestro|MRN`,
+  String.raw`(?:invoice|order|case|claim|ticket|reference|referencia|ref\.?|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
+].join('|');
+
+// A name or town can contain a label word ("Case Hollow"). Require a
+// following value with a digit. CVV2 and CVC2 already carry a digit in
+// the label itself, even after the code has been replaced.
+export const NEXT_FIELD = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:(?:your|su|my|see|support|gate)[ \t]{1,3})?(?:` +
+  String.raw`(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|(?:confirmation|verification)(?:[ \t]+(?:code|number))?)(?![\p{L}\p{N}])` +
+  String.raw`(?=(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?[ \t:#=.-]+(?:(?<value>(?:[a-z][a-z._/+#·–-]{0,30})?\d(?:[a-z0-9_-]|[./+#·–](?=[a-z0-9]))*)|\[REDACTED_ID_\d+\]))|cv[vc]2\b)`,
+  'diu',
+);

@@ -58,6 +58,8 @@ export interface Detector {
 }
 
 export interface Pair {
+  /** An inferred town is repeated only as a capitalised word. Absent for listed places and addresses. */
+  locality?: true;
   kind: Kind;
   real: string;
   fake: string;

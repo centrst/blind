@@ -1,6 +1,6 @@
 import { AmountPlan, amountKey, detectPercents, freeAmountFake, parseNumber, type AmountOcc } from './amounts.js';
 import { dateKey, freeDateFake, shiftOcc, type DateOcc } from './dates.js';
-import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
+import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, LOCALITY, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
 import { detectionText, foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import type { IdMeta } from './ids.js';
 import { TextLanguage, type Lang } from './language.js';
@@ -23,6 +23,9 @@ const GEN_ORDER: Kind[] = ['person', 'org', 'place', 'domain', 'email', 'url', '
 const WORD_CH = /[\p{L}\p{N}\p{M}]/u;
 const GLUED = /\p{scx=Hangul}/u;
 
+// Compare names and places in the same form as the known-value matcher.
+const wordKey = (value: string): string => skeleton(foldLookalikes(value)).text;
+
 /**
  * Whether one of `skeletons` (text skeletons) writes `word` as a word of its own:
  * no letter or digit right before or after it. A word of a script without word
@@ -30,7 +33,7 @@ const GLUED = /\p{scx=Hangul}/u;
  * or Arabic word counts after a glued prefix (`לדוד`).
  */
 function writesWord(skeletons: readonly string[], word: string): boolean {
-  const w = skeleton(foldLookalikes(word)).text;
+  const w = wordKey(word);
   if (!w) return false;
   const anywhere = unspaced(w[0]) || GLUED.test(w);
   return skeletons.some((t) => {
@@ -204,13 +207,17 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   // The caller's entries come first, so `checkKnown` throws with the same index here as it would in `knownDetector`.
   const unenforced = checkKnown(opts.known ?? []);
   const given: KnownValue[] = [...(opts.known ?? [])];
-  const carried: KnownValue[] = [];
+  const carried: (KnownValue & { locality?: true })[] = [];
+  const localities = new Set<string>();
+  const listedPlaces = new Set(given.filter((k) => k.kind === 'place').map((k) => wordKey(k.value.trim())));
   for (const p of prev?.pairs ?? []) {
     const kind = CARRIED[p.kind];
     // A kept kind's value from an earlier pair (a host of a replaced address) stays as written, so it is not looked for.
     // Nor is a value blind could write a pair for and cannot look for: the one letter of a name given with an
     // initial, what a caller's detector marked. Refused like a caller's entry, it would end the conversation.
-    if (kind && !keep.has(p.kind) && !(kind === 'domain' && isAllowedHost(p.real)) && !knownFault({ kind, value: p.real })) carried.push({ kind, value: p.real });
+    if (kind && !keep.has(p.kind) && !(kind === 'domain' && isAllowedHost(p.real)) && !knownFault({ kind, value: p.real })) {
+      carried.push(p.locality ? { kind, value: p.real, locality: true } : { kind, value: p.real });
+    }
   }
   const known: KnownValue[] = [...given, ...carried];
   const ctx: DetectContext = { dateOrder, isAllowedHost, known };
@@ -244,7 +251,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       return { ...span, ...range, meta: { ...amount, ...range, fullStart: boundary(end, amount.fullStart + 1), fullEnd: boundary(start, amount.fullEnd) } };
     });
   } : undefined;
-  const found = guard('blind', 'detecting values', () => findSpans(reading.map((item) => item.text), ctx, detectors, given, callerSpans));
+  const found = guard('blind', 'detecting values', () => findSpans(reading.map((item) => item.text), ctx, detectors, given, callerSpans, keep.has('id')));
   const spansByText = found.map((spans, ti) => {
     const { text, start, end } = reading[ti]!;
     const joined = mode === 'placeholder' ? joinNames(spans, text) : spans;
@@ -330,8 +337,6 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     });
     // Known people get their fakes up front, so slugs and email locals can use them,
     // in the language around the first name of theirs the text writes.
-    // Compared folded and on the skeleton, as the matcher found them: `Ивaн` in a folded text is `Иван`.
-    const word = (t: string): string => skeleton(foldLookalikes(t)).text;
     // Each word of a person span, with the first span that writes it, in text and span order.
     const firstSpan = new Map<string, { order: number; ti: number; start: number }>();
     let order = 0;
@@ -339,7 +344,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       for (const s of spans) {
         if (s.kind !== 'person') continue;
         for (const t of personTokens((folded[ti] as string).slice(s.start, s.end))) {
-          const w = word(t);
+          const w = wordKey(t);
           if (!firstSpan.has(w)) firstSpan.set(w, { order, ti, start: s.start });
         }
         order++;
@@ -349,7 +354,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     const firstSeen = (value: string): Lang => {
       let first: { order: number; ti: number; start: number } | undefined;
       for (const t of personTokens(value)) {
-        const at = firstSpan.get(word(t));
+        const at = firstSpan.get(wordKey(t));
         if (at && (!first || at.order < first.order)) first = at;
       }
       return first ? lang.at(first.ti, first.start) : lang.call;
@@ -375,8 +380,10 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     } else if (k.kind === 'org') {
       knownOriginals.push({ kind: 'org', value: k.value.trim(), cased: true });
       knownOriginals.push({ kind: 'org', value: k.value.replace(ORG_SUFFIX, '').trim(), cased: true });
+    } else if (k.locality) {
+      knownOriginals.push({ kind: 'place', value: k.value, cased: true });
     } else {
-      knownOriginals.push({ kind: k.kind, value: k.value.trim(), known: true });
+      knownOriginals.push({ kind: k.kind, value: k.value.trim(), known: true, carried: true });
     }
   }
   for (const k of given) {
@@ -437,7 +444,8 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
         case 'place':
           // In random mode an address becomes a town with no shape kept, as every random value does.
           out = make(() => sur.place(real, orig, around, mode === 'random'));
-          addOriginal('place', real);
+          if (span.meta === LOCALITY) localities.add(orig);
+          addOriginal('place', real, span.meta === LOCALITY);
           break;
         case 'domain':
           // A public platform stays exactly as written.
@@ -728,12 +736,14 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     const k = `${p.kind}|${p.real}|${p.fake}`;
     if (seenPair.has(k)) continue;
     seenPair.add(k);
-    pairs.push(p);
+    if (p.kind !== 'place' || (!p.locality && !localities.has(p.real))) pairs.push(p);
+    else if (listedPlaces.has(wordKey(p.real))) pairs.push({ kind: p.kind, real: p.real, fake: p.fake });
+    else pairs.push({ ...p, locality: true });
   }
 
   const mapping: Mapping = { version: 1, seed, replaceWith: mode, factor, dayShift, dateOrder, refYear, pairs, ...(literals.length ? { literals } : {}), ...(keepList.length ? { keep: keepList } : {}) };
   const leaks = checkLeaks({
-    outputs: outTexts, replaced, written, originals, deny, amountKeys, dateKeys, dateOrder, unenforced, addresses: !keep.has('place'), kept: keptRanges,
+    outputs: outTexts, placeholders: mode === 'placeholder', replaced, written, originals, deny, amountKeys, dateKeys, dateOrder, unenforced, addresses: !keep.has('place'), kept: keptRanges,
   });
   if (opts.paranoid) {
     // A caller's public platform signs its mail with its name, like the built-in ones.

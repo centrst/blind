@@ -1,6 +1,7 @@
 import type { DateOrder } from './types.js';
 import { matches } from './matches.js';
 
+export const WEEKDAYS = 'monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun lunes martes miercoles jueves viernes sabado domingo'.split(' ');
 export const EN_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october',
   'november', 'december',
@@ -51,7 +52,8 @@ const EN_TOKENS = [...EN_MONTHS, ...Object.keys(EN_ABBREV)].sort((a, b) => b.len
 const ES_TOKENS = ES_MONTHS.join('|');
 
 const ISO_RE = /(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?!\d)/gd;
-const NUM_RE = /(?<![\d/.-])(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})(?!\d)/gd;
+// A full stop between fields cannot be part of a slash date with a four-digit year.
+const NUM_RE = /(?:(?<![\d/.-])|(?<=\.)(?=\d{1,2}\/\d{1,2}\/\d{4}(?!\d)))(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})(?!\d)/gd;
 const EN_MDY_RE = new RegExp(
   String.raw`(?<![\p{L}\d])(${EN_TOKENS})(\.?)[ \t]{1,4}(\d{1,2})(st|nd|rd|th)?(?:(,)?[ \t]{1,4}(\d{4}))?(?!\d)`,
   'giud',

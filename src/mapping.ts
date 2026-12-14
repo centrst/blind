@@ -56,6 +56,7 @@ export function checkMapping(m: unknown): asserts m is Mapping {
     if (!q || !KINDS.has(q.kind as Kind) || typeof q.real !== 'string' || typeof q.fake !== 'string' || q.real.length === 0) bad(`pairs[${i}]`);
     const kind = q!.kind as Kind;
     const same = (q!.fake as string).toLowerCase() === (q!.real as string).toLowerCase();
+    if (q!.locality !== undefined && (q!.locality !== true || kind !== 'place')) bad(`pairs[${i}]`);
     if (mode === 'placeholder' && placeholderNumber(kind, q!.fake as string) === null) bad(`pairs[${i}]`);
     if (same && (mode === 'random' ? ALWAYS_CHANGED_RANDOM : ALWAYS_CHANGED).has(kind)) bad(`pairs[${i}]`);
   });
