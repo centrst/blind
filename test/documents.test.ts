@@ -21,6 +21,11 @@ const documents = [
   'Stock: |2027/591734|.pdf',
   'Stock: |2027/59173|.pdf',
   'Stock: |2027/591734|',
+  'Dirección: |Gran Vía 14, esc. 2|',
+  'Dirección: |Gran Vía 14, local 3, C.P. 28471|',
+  'Dirección: |Gran Vía 14, local 3, 28471 Valdoria|',
+  'Dirección: |Gran Vía 14, local 3, Valdoria CP:28471|',
+  'Dirección: |Carrer de les Brumes 12, Of. 12, 28471|',
   'Ref: |413 875|.12,5%',
   '|Gran Vía 14, puerta B, Valdoria CP:28471|',
   '|Calle Brumalta 5, Barrio Alto, 28471 Valdoria|',
@@ -795,6 +800,13 @@ it.each([
   ['Dirección: Gran Vía 14, local 3\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
   ['Ref: ab7 x0 2027-03-19', 'Ref: [REDACTED_ID_1] [REDACTED_DATE_1]'],
   ['Ref: ab7 x0 50 EUR', 'Ref: [REDACTED_ID_1] [REDACTED_AMOUNT_1] EUR'],
+  ['Dirección: Gran Vía 14, sin timbre.\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1], sin timbre.\n[REDACTED_PLACE_2]'],
+  ['Dirección: Gran Vía 14, esc. 2\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
+  ['Dirección: Gran Vía 14, local 3. Teléfono 781 452 896', 'Dirección: [REDACTED_PLACE_1]. Teléfono [REDACTED_PHONE_1]'],
+  ['14/03/2027/591734', '[REDACTED_DATE_1]/[REDACTED_ID_1]'],
+  ['$2027/591734', '$[REDACTED_AMOUNT_1]/[REDACTED_ID_1]'],
+  ['Phone 781 45 2027/591734', 'Phone [REDACTED_PHONE_1]/[REDACTED_ID_1]'],
+  ['Calle Brumalta 2027/591734', '[REDACTED_PLACE_1]/[REDACTED_ID_1]'],
   ['Ref: AB12 3456.30%', 'Ref: [REDACTED_ID_1].30%'],
   ['Ref: 00841 2027-03-19/927', 'Ref: [REDACTED_ID_1] [REDACTED_ID_2]'],
   ['Ref: ES9297310630357129854623-12345678Z', 'Ref: [REDACTED_IBAN_1]-[REDACTED_ID_1]'],
@@ -803,4 +815,14 @@ it.each([
   expect(result.texts).toEqual([expected]);
   expect(result.leaks.ok).toBe(true);
   expect(unblind(result.texts[0]!, result.mapping).text).toBe(text);
+});
+
+it.each(['Ref AB-1234', 'Order #88412', 'PO 123456', 'case AB1234', 'CVV 381'])('C2: keeping the street still protects %s', (field) => {
+  const prefix = 'Ship to: 4417 Larkspur Hollow Rd, ';
+  const texts = [prefix + field, field];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder', keep: ['place'] });
+  expect(result.texts[1]).toContain('[REDACTED_ID_1]');
+  expect(result.texts[0]).toBe(prefix + result.texts[1]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
 });

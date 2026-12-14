@@ -113,7 +113,7 @@ const LOCALITY_PIECES: RegExp[] = [
 /** A town alone, as a comma piece. */
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
-const NEXT_FIELD = new RegExp(`(?:${ID_LABEL})${SP}\\d`, 'iuy');
+const NEXT_FIELD = new RegExp(`(?:${ID_LABEL}|PO|cv[vc]2?)\\b`, 'iuy');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
@@ -285,20 +285,22 @@ export function detectAddresses(text: string): AddressSpans {
       if (inline && inline.index === from) {
         if (named) recipients.push([l.at, l.at + (named[1] as string).length]);
         let end = localityEnd(l.content, inline);
-        // Keep the numeric block fallback for unfamiliar units after a
-        // comma, but stop before a new field or sentence.
+        // A unit can contain an abbreviation or a postcode label. A
+        // new sentence or field ends the block, even on the street line.
         const tail = c.slice(end);
+        const boundary = /[;!?]|\.\s+\p{L}|(?<![Cc]\.?[Pp]\.?):/u.exec(tail);
+        const part = tail.slice(0, boundary?.index).trimEnd();
+        const extra = part.replace(/^,?\s*/, '');
         NEXT_FIELD.lastIndex = 0;
-        if (tail.startsWith(',') && !/[.:;!?]/.test(tail) && digitEdge(tail)
-          && !NEXT_FIELD.test(tail.slice(1).trimStart())) {
+        const stop = NEXT_FIELD.test(extra);
+        const last = extra.slice(extra.lastIndexOf(',') + 1).trim();
+        if (!stop && extra && (digitEdge(last) || LOCALITY_LINE.test(last))) {
           streets.push([l.at + from, l.at + end]);
-          end = c.length;
+          end += part.length;
         }
         add(l.at + from, l.at + end);
         street = true;
-        // An address that ends its line goes on below (`Ship to: ..., 4417 Larkspur Hollow Rd` then the locality);
-        // text after it on the line (`... Cabo Redondo. Teléfono ...`) ends the block.
-        if (end >= c.length) continue;
+        if (!boundary && !stop) continue;
         break;
       }
       if (!street && !/\d/u.test(c) && TOWN_LINE.test(c)) {

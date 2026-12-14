@@ -552,11 +552,19 @@ export const idDetector: Detector = {
     }
     const digitsInTech = insideOf(tech);
     for (const m of text.matchAll(ID_DIGITS_RE)) {
-      if (digitsInTech(m.index, m.index + m[0].length)) continue;
-      // Longer denominators already qualify as IDs on their own.
-      if (/\/\d{5}$/.test(m[0]) && /\b(?:ratio|score|stock)[: \t]+$/i.test(text.slice(Math.max(0, m.index - 16), m.index))
-        && !FILE_SUFFIX.test(text.slice(m.index + m[0].length, m.index + m[0].length + 80))) continue;
-      out.push({ start: m.index, end: m.index + m[0].length, kind: 'id', priority: PRIORITY.id });
+      const start = m.index;
+      const end = start + m[0].length;
+      if (digitsInTech(start, end)) continue;
+      const slash = m[0].indexOf('/');
+      if (slash >= 0) {
+        // A date, amount or phone can claim the year. Keep the serial
+        // independently eligible, just as a standalone long number is.
+        const serial = start + slash + 1;
+        if (end - serial < 6 && /\b(?:ratio|score|stock)[: \t]+$/i.test(text.slice(Math.max(0, start - 16), start))
+          && !FILE_SUFFIX.test(text.slice(end, end + 80))) continue;
+        out.push({ start: serial, end, kind: 'id', priority: PRIORITY.id });
+      }
+      out.push({ start, end, kind: 'id', priority: PRIORITY.id });
     }
     return out.concat(alphanumeric);
   },
