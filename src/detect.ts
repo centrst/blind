@@ -1865,7 +1865,10 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
     if (s.kind === 'id' && s.priority === PRIORITY.id && (!generic || s.end > generic.end)) generic = s;
     if (outer && s.end <= outer.end && (s.start > outer.start || s.end < outer.end)
       && (fields.get(s.start)?.end === s.end || s.priority === PRIORITY.labelledReference)) {
-      if (typedQualifier(text, s, outer)) {
+      // In a slash date followed by a long serial, both parts have
+      // independent spans. Keep the date shift and serial replacement.
+      const separateDate = s.kind === 'date' && s.start === outer.start && /\/(?:19|20)\d{2}\/\d{5,}$/.test(text.slice(s.end - 5, outer.end));
+      if (separateDate || typedQualifier(text, s, outer)) {
         outer.priority = PRIORITY.labelledId;
         outer = undefined;
       } else outer.priority = PRIORITY.labelledReference;
@@ -1876,7 +1879,7 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
     if (generic && s.end <= generic.end && generic.priority! < s.priority!) {
       const file = FILE_SUFFIX.test(text.slice(generic.end, generic.end + 80))
         && /^(?:[a-z]+-)*$/i.test(text.slice(generic.start, s.start))
-        && /^(?:-(?:[a-z]{2,}|\d{1,2}))*$/i.test(text.slice(s.end, generic.end));
+        && /^(?:-(?:[a-z]{2,}|(?:v|rev)\d+|\d{1,2}))*$/i.test(text.slice(s.end, generic.end));
       // A generic token can contain more fields than the listed reference.
       const twoListed = listed.has(generic.start) && (s.start > generic.start || (s.end < generic.end && listed.has(s.end + 1)));
       if (!file && !twoListed) generic.priority = Math.min(PRIORITY.known, s.priority!);

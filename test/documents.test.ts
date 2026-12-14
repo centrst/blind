@@ -22,6 +22,9 @@ const documents = [
   'Stock: |2027/59173|.pdf',
   'Stock: |2027/591734|',
   'Dirección: |Gran Vía 14, esc. 2|',
+  'Dirección: |Gran Vía 14, Urb. Pinos 3|',
+  'Dirección: |Gran Vía 14, Edif. Sol 2|',
+  'Dirección: |Gran Vía 14, esc. B, local 3|',
   'Dirección: |Gran Vía 14, local 3, C.P. 28471|',
   'Dirección: |Gran Vía 14, local 3, 28471 Valdoria|',
   'Dirección: |Gran Vía 14, local 3, Valdoria CP:28471|',
@@ -807,6 +810,9 @@ it.each([
   ['$2027/591734', '$[REDACTED_AMOUNT_1]/[REDACTED_ID_1]'],
   ['Phone 781 45 2027/591734', 'Phone [REDACTED_PHONE_1]/[REDACTED_ID_1]'],
   ['Calle Brumalta 2027/591734', '[REDACTED_PLACE_1]/[REDACTED_ID_1]'],
+  ['Dirección: Gran Vía 14, Pol. Ind. Norte 7\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
+  ['Dirección: Gran Vía 14, esc. B\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
+  ['Dirección: Gran Vía 14, local 3, Ref: AB-1234', 'Dirección: [REDACTED_PLACE_1], Ref: [REDACTED_ID_1]'],
   ['Ref: AB12 3456.30%', 'Ref: [REDACTED_ID_1].30%'],
   ['Ref: 00841 2027-03-19/927', 'Ref: [REDACTED_ID_1] [REDACTED_ID_2]'],
   ['Ref: ES9297310630357129854623-12345678Z', 'Ref: [REDACTED_IBAN_1]-[REDACTED_ID_1]'],
@@ -825,4 +831,25 @@ it.each(['Ref AB-1234', 'Order #88412', 'PO 123456', 'case AB1234', 'CVV 381'])(
   expect(result.texts[0]).toBe(prefix + result.texts[1]);
   expect(result.leaks.ok).toBe(true);
   expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each(['local 3, CP 28471 Valdoria Ref AB-1234', 'local 3, Ref AB-1234', 'esc. 2, Order #88412', 'confirmation code 482910', 'confirmación 719423', 'exp. 123456', 'booking KX4471Z9', 'your Order #88412', '(Ref AB-1234)', '- invoice 4471'])('C2: an address tail leaves %s independent', (field) => {
+  const prefix = 'Ship to: 4417 Larkspur Hollow Rd, ';
+  const result = blind([prefix + field], { seed: '42', replaceWith: 'placeholder', keep: ['place'] });
+  expect(result.texts[0]).toContain('[REDACTED_ID_1]');
+  expect(result.leaks.ok).toBe(true);
+  expect(unblind(result.texts[0]!, result.mapping).text).toBe(prefix + field);
+});
+
+it('C2: a listed reference keeps its identity before a hyphenated version tag', () => {
+  const texts = ['Ref: AB-1234', 'See invoice-AB-1234-v2.pdf', 'invoice-AB-1234-rev12.pdf'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder', known: [{ kind: 'id', value: 'AB-1234' }] });
+  expect(result.texts).toEqual(['Ref: [REDACTED_ID_1]', 'See invoice-[REDACTED_ID_1]-v2.pdf', 'invoice-[REDACTED_ID_1]-rev12.pdf']);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C5: keeping a slash date still masks a following serial', () => {
+  const result = blind(['Ref: 14/03/2027/591734'], { seed: '42', replaceWith: 'placeholder', keep: ['date'] });
+  expect(result.texts).toEqual(['Ref: 14/03/2027/[REDACTED_ID_1]']);
+  expect(result.leaks.ok).toBe(true);
 });
