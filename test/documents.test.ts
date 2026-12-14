@@ -11,6 +11,9 @@ const documents = [
   'CVV: |482|',
   'Confirmation code: |413 875|',
   'Confirmation code: |482.917|',
+  'Confirmation code: |482.9174|',
+  'Confirmation code: |482.917|.pdf',
+  'Confirmation code: |482 917 553|',
   'Expedidas a: |Livia Ambrales|.',
   'Emitida a nombre de |Iria de Valdoro|.',
   'Emitida a favor de |Mirella Umbrales|.',
@@ -590,6 +593,44 @@ it.each(['192.0.2.1:8080', '192.0.2.1/24', '4512'])('C2: keeping %s leaves the a
     expect(result.texts[2]).not.toBe(texts[2]);
     expect(result.texts[0]).toBe(result.texts[1] + '.' + result.texts[2]);
     if (keep.length) expect(result.texts[1]).toBe(field);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each([
+  'Ref: 192.0.2.1:8080.2027-03-19T13:00', 'Ref: 192.0.2.1/24.2027-03-19T13:00:00Z',
+  'Ref: 12345678Z/2027-03-19', 'Invoice 4512/2027-03-19 due',
+  'Ref: EX.2027-03-19/927', 'Factura_2027-03-19-927.pdf',
+])('C2: keeping ids cannot suppress a date in %s', (text) => {
+  for (const replaceWith of ['fake', 'placeholder', 'random'] as const) {
+    const result = blind([text, '2027-03-19'], { seed: '42', replaceWith, keep: ['id'] });
+    expect(result.texts[1]).not.toBe('2027-03-19');
+    expect(result.texts[0]).toBe(text.replace('2027-03-19', result.texts[1]!));
+    expect(result.leaks.ok).toBe(true);
+    expect(unblind(result.texts[0]!, result.mapping).text).toBe(text);
+  }
+});
+
+it('C2: lists keep every recipient separate from conjunctions and following labels', () => {
+  const texts = ['Issued to Nara Valdoria, Dovan Wick and Iona Ravel.', 'Emitida a Nara Valdoria y a Iona Ravel, CVV: 482'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual([
+    'Issued to [REDACTED_PERSON_1], [REDACTED_PERSON_2] and [REDACTED_PERSON_3].',
+    'Emitida a [REDACTED_PERSON_1] y a [REDACTED_PERSON_3], CVV: [REDACTED_ID_1]',
+  ]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each(['192.0.2.1/24', '192.0.2.1:8080', '12345678Z/2026', '12345678Z-2026'])('C2: a listed qualified value %s keeps one typed identity', (value) => {
+  const texts = ['Ref: ' + value, value, 'Ref: ' + value + '.2027-03-19', '2027-03-19'];
+  for (const replaceWith of ['fake', 'placeholder', 'random'] as const) {
+    const result = blind(texts, { seed: '42', replaceWith, known: [{ kind: 'id', value }] });
+    const alone = blind([value], { seed: '42', replaceWith }).texts[0]!;
+    expect(result.texts[1]).toBe(alone);
+    expect(result.texts[0]).toBe('Ref: ' + alone);
+    expect(result.texts[2]).toBe('Ref: ' + alone + '.' + result.texts[3]);
     expect(result.leaks.ok).toBe(true);
     expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
   }

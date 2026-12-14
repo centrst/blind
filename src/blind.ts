@@ -248,7 +248,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       return { ...span, ...range, meta: { ...amount, ...range, fullStart: boundary(end, amount.fullStart + 1), fullEnd: boundary(start, amount.fullEnd) } };
     });
   } : undefined;
-  const found = guard('blind', 'detecting values', () => findSpans(reading.map((item) => item.text), ctx, detectors, given, callerSpans));
+  const found = guard('blind', 'detecting values', () => findSpans(reading.map((item) => item.text), ctx, detectors, given, callerSpans, keep.has('id')));
   const spansByText = found.map((spans, ti) => {
     const { text, start, end } = reading[ti]!;
     const joined = mode === 'placeholder' ? joinNames(spans, text) : spans;

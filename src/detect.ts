@@ -590,7 +590,7 @@ const HONORIFIC_RE = new RegExp(
 );
 // Card codes are numeric. Confirmation codes can also mix letters and digits.
 const CARD_CODE = /(?<![\p{L}\p{N}])cv[vc]2?\b(?:[ \t]+(?:es|is))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4})(?![\p{L}\p{N}])/giud;
-const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3}[ .\t]\d{3}|[a-z0-9]+(?:[-_/][a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
+const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3}(?:[ \t]\d{3}){1,2}|[a-z0-9]+(?:(?:[-_/]|\.(?=\d))[a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
 const EXPIRY_RE = /(?<![\p{L}\p{N}])(?:expires|expir(?:y|ation)(?: date)?|exp\.?|valid thr(?:u|ough)|vencimiento|caduca|caducidad)(?:[ \t]*:)?[ \t]*(?<value>(?:0[1-9]|1[0-2])\/(?:\d{4}|\d{2}))(?![\p{L}\p{N}/])/giud;
 const LABELLED_ID_RE = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})(?:[ \t]*(?:n[uú]mero|n[º°o]\.?|#))?(?:[ \t]*(?:[:.#=]|-(?=[ \t])))?[ \t]*(?=[a-z0-9])`,
@@ -797,8 +797,9 @@ function repeatLocalities(texts: string[], found: Span[][]): void {
 
 // AND in an upper-case document separates recipients.
 const RECIPIENT_NAME = new RegExp(cueRun(6, String.raw`(?<![\p{L}\p{M}])(?!${anyCase('and')}\b)${CUE_WORD}`), 'gu');
+const RECIPIENT_JOIN = String.raw`(?:,?[ \t]+(?:[yYeE](?:[ \t]+(?:[aA]|[dD][eE]))?|${anyCase('and')})[ \t]+|,[ \t]*)`;
 const RECIPIENT_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:(?:${anyCase('emitid')}|${anyCase('expedid')})[aoAO][sS]?[ \t]+[aA](?:[ \t]+(?:${anyCase('favor de')}|${anyCase('nombre de')}))?|${anyCase('issued to')})(?:[ \t]*:[ \t]*|[ \t]+)(?<name>${RECIPIENT_NAME.source}(?:[ \t]+(?:[yYeE]|${anyCase('and')})[ \t]+${RECIPIENT_NAME.source}){0,3})(?![\p{L}\p{N}])`,
+  String.raw`(?<![\p{L}\p{N}])(?:(?:${anyCase('emitid')}|${anyCase('expedid')})[aoAO][sS]?[ \t]+[aA](?:[ \t]+(?:${anyCase('favor de')}|${anyCase('nombre de')}))?|${anyCase('issued to')})(?:[ \t]*:[ \t]*|[ \t]+)(?<name>${RECIPIENT_NAME.source}(?:${RECIPIENT_JOIN}${RECIPIENT_NAME.source}){0,5})(?![\p{L}\p{N}])`,
   'gdu',
 );
 
@@ -988,7 +989,7 @@ export const cueDetector: Detector = {
     for (const m of text.matchAll(RECIPIENT_RE)) {
       const names = [...m.groups!.name!.matchAll(RECIPIENT_NAME)];
       for (const name of names) {
-        if (names.length === 1 && !/\s/.test(name[0])) continue;
+        if (!/\s/.test(name[0]) && (names.length === 1 || /,[ \t]*$/.test(m.groups!.name!.slice(0, name.index)))) continue;
         if (TITLE_FIRST.test(name[0]) || /\b(?:resources|citizens|departments?|recursos|ciudadanos|hacienda|dirección|petición)\b/i.test(name[0])) continue;
         named(m.indices!.groups!.name![0] + name.index, name[0]);
       }
@@ -1753,7 +1754,9 @@ function separateFields(text: string, span: Span, fields: Map<number, number>): 
     if (/\d/.test(text[i]!)) digits++;
     if (digits < 3 || !/[ :.]/.test(text[i]!)) continue;
     const end = fields.get(i + 1);
-    if (end && (text[i] !== '.' || end >= span.end || /[ :.]/.test(text[end]!))) {
+    // A serial joined with a slash, dash or underscore belongs to the
+    // reference. A date with a time still starts its own field.
+    if (end && (text[i] !== '.' || end >= span.end || !/[/_-]/.test(text[end]!))) {
       span.end = i;
       if ((fields.get(span.start) ?? 0) < i) span.priority = PRIORITY.labelledReference;
       return;
@@ -1764,7 +1767,7 @@ function separateFields(text: string, span: Span, fields: Map<number, number>): 
 // Ports and prefix lengths belong to an IP address layout. They are
 // not a reason to give up the validated fake, nor is a trailing year.
 function typedQualifier(text: string, value: Span, outer: Span): boolean {
-  if (value.start !== outer.start || value.priority !== PRIORITY.typedId || outer.priority === PRIORITY.known) return false;
+  if (value.start !== outer.start || value.priority !== PRIORITY.typedId) return false;
   const suffix = text.slice(value.end, outer.end);
   if (/^[-\/](?:19|20)\d{2}$/.test(suffix)) return true;
   const scheme = (value.meta as { scheme?: string } | undefined)?.scheme;
@@ -1773,7 +1776,11 @@ function typedQualifier(text: string, value: Span, outer: Span): boolean {
 
 // A phone or date strictly inside one reference token is part of the id.
 // Walk longer spans first at a shared start, keeping the furthest id end.
-function wholeReferences(text: string, spans: Span[]): Span[] {
+function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] {
+  // A kept reference must not hide a date, amount or phone that still
+  // needs replacing. In that case use ordinary id precedence.
+  if (keepIds) return spans.map((s) => s.kind === 'id' && s.priority === PRIORITY.labelledReference
+    ? { ...s, priority: PRIORITY.known } : s);
   const fields = new Map<number, number>();
   for (const s of spans) {
     if (s.kind === 'phone' || s.kind === 'date' || s.kind === 'amount' || s.priority === PRIORITY.typedId) {
@@ -1860,13 +1867,13 @@ function repeatedIds(texts: string[], spans: Span[][]): (text: string) => Span[]
  * the ones carried from earlier turns: only a listed full name has its
  * two-letter parts found in lower case.
  */
-export function findSpans(texts: string[], ctx: DetectContext, detectors: Detector[], listed: KnownValue[] = ctx.known ?? [], callerSpans?: (index: number) => Span[]): Span[][] {
+export function findSpans(texts: string[], ctx: DetectContext, detectors: Detector[], listed: KnownValue[] = ctx.known ?? [], callerSpans?: (index: number) => Span[], keepIds = false): Span[][] {
   const detected = privateHosts(texts, texts.map((t, index) => {
     const raw = [...detectors.flatMap((d) => d.detect(t, ctx)), ...(callerSpans?.(index) ?? [])].filter((s) => {
       if ((s.kind === 'amount' || s.kind === 'date') && !s.meta) return false;
       return s.start >= 0 && s.end <= t.length;
     });
-    return resolveSpans(foundHere(wholeReferences(t, raw), t.length));
+    return resolveSpans(foundHere(wholeReferences(t, raw, keepIds), t.length));
   }), ctx);
   const addressed = addressNames(texts, detected, ctx);
   const firstPass = detected.map((spans, ti) => {
@@ -1910,7 +1917,7 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
     const people = [...named, ...bareMentions(text, parts, [...spans, ...named], PRIORITY.mention, true)];
     const echoed = uncasedOrgs.detect(text, ctx).map((span) => ({ ...span, priority: PRIORITY.mention }));
     const copies = references(text);
-    return resolveSpans([...wholeReferences(text, [...spans, ...copies]), ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention), ...echoed]);
+    return resolveSpans([...wholeReferences(text, [...spans, ...copies], keepIds), ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention), ...echoed]);
   });
   repeatLocalities(texts, found);
   // A two-letter part in lower case ("li" of "Li Na") is the name too, unless the
