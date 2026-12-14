@@ -98,17 +98,17 @@ const BOX = String.raw`(?:P\.?[ \t]?O\.?${SP}${ci('Box')}|${ci('Apartado')}(?:${
 const STREET_RE = new RegExp(`${EN_STREET}|${ES_STREET}|(?<![\\p{L}\\p{N}])${BOX}`, 'gu');
 
 /** What may follow a street on its line, one piece at a time, each from where the last ended. */
-const CP = String.raw`[Cc]\.?[Pp]\.?:?`;
+const CP = String.raw`[Cc]\.?[Pp]\.?(?::${OPT_SP}|${SP})`;
 const LOCALITY_PIECES: RegExp[] = [
   // Brookhaven, OR 97399 / Ottawa, ON K1A 0B9
   new RegExp(`${TOWN},?${SP}(?:${US_REGION}${SP}${US_ZIP}|${REGION}${SP}${CA_POST})(?![\\p{L}\\p{N}])`, 'uy'),
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
   // The town and five-digit postcode can appear in either order.
-  new RegExp(`(?:${CP}${SP})?\\d{5}${SP}${TOWN}`, 'uy'),
+  new RegExp(`(?:${CP})?\\d{5}${SP}${TOWN}`, 'uy'),
   new RegExp(`${TOWN},?${SP}\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
-  new RegExp(`(?:(?:${US_REGION}|${CP})${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
+  new RegExp(`(?:${US_REGION}${SP}|${CP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
 /** A town alone, as a comma piece. */
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));

@@ -597,7 +597,7 @@ const HONORIFIC_RE = new RegExp(
 );
 // Card codes are numeric. Confirmation codes can also mix letters and digits.
 const CARD_CODE = /(?<![\p{L}\p{N}])cv[vc]2?\b(?:[ \t]+(?:es|is))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4})(?![\p{L}\p{N}])/giud;
-const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3}(?:[ \t]\d{3}){1,2}|[a-z0-9]+(?:(?:[-_/]|\.(?=\d))[a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
+const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4}(?:[ \t]+\d{3,4}(?![/%-]|\.\d)){1,3}|[a-z0-9]+(?:(?:[-_/]|\.(?=\d))[a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
 const EXPIRY_RE = /(?<![\p{L}\p{N}])(?:expires|expir(?:y|ation)(?: date)?|exp\.?|valid thr(?:u|ough)|vencimiento|caduca|caducidad)(?:[ \t]*:)?[ \t]*(?<value>(?:0[1-9]|1[0-2])\/(?:\d{4}|\d{2}))(?![\p{L}\p{N}/])/giud;
 const LABELLED_ID_RE = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})(?:[ \t]*(?:n[uú]mero|n[º°o]\.?|#))?(?:[ \t]*(?:[:.#=]|-(?=[ \t])))?[ \t]*(?=[a-z0-9])`,
@@ -676,7 +676,7 @@ function labelledIds(text: string, out: Span[]): void {
         out.push({ start: end + 1, end: ID_GROUP.lastIndex, kind: 'id', priority: PRIORITY.labelledReference });
         break;
       }
-      if (text[ID_GROUP.lastIndex] === '%') {
+      if (/^(?:,\d+)?[ \t]*%/.test(text.slice(ID_GROUP.lastIndex, ID_GROUP.lastIndex + ID_WINDOW))) {
         if (/^\d{1,3}\.\d+$/.test(group)) break;
         const part = group.replace(/[./-]\d+(?:\.\d+)?$/, '');
         if (part !== group && /\d/.test(part)) {
@@ -693,7 +693,7 @@ function labelledIds(text: string, out: Span[]): void {
     const raw = text.slice(start, end);
     // Two spaced alphanumeric groups can identify a short reference
     // without borrowing digits from a percentage that follows it.
-    if (digits < 3 && !(digits === 2 && raw.includes(' ') && raw.split(' ').every((g) => /[A-Z]/.test(g)))) continue;
+    if (digits < 3 && !(digits === 2 && raw.includes(' ') && raw.split(' ').every((g) => /[a-z]/i.test(g)))) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
     const value = file || raw.includes('_') ? fileReference(raw, digits, file) : raw;
     if (/^\d{1,2}:\d{2}$/.test(value)) continue;
