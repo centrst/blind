@@ -386,5 +386,5 @@ export const ID_LABEL = [
   String.raw`(?:tax|taxpayer|patient|member|customer|client|employee|policy|account)[ \t]+(?:id|no\.?|number|#)`,
   String.raw`n(?:[º°o]\.?|[uú]mero)[ \t]+de[ \t]+(?:cliente|socio|p[oó]liza|cuenta|afiliaci[oó]n|expediente|historia|siniestro)`,
   String.raw`póliza|poliza|N\.?H\.?C\.?|historia[ \t]+clínica|expediente|exp\.|siniestro|MRN`,
-  String.raw`(?:invoice|order|case|claim|ticket|reference|ref\.?|referencia|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
+  String.raw`(?:invoice|order|case|claim|ticket|reference|referencia|ref\.?|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
 ].join('|');

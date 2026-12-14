@@ -1748,19 +1748,25 @@ function foundHere(spans: Span[], length: number): Span[] {
 
 // A neighbour can start like another id group. Keep the complete groups
 // before it, but never split a phone, date or typed id that fits as a whole.
-function separateFields(text: string, span: Span, fields: Map<number, number>): void {
+function separateFields(text: string, span: Span, fields: Map<number, Span>): void {
+  const first = fields.get(span.start);
+  // A time after a calendar date is not an id suffix.
+  if (first?.kind === 'date' && /^[Tt]\d/.test(text.slice(first.end, first.end + 2))) {
+    span.end = first.end;
+    return;
+  }
   let digits = 0;
   for (let i = span.start; i < span.end; i++) {
     if (/\d/.test(text[i]!)) digits++;
-    if (digits < 3 || !/[ :.]/.test(text[i]!)) continue;
-    const end = fields.get(i + 1);
-    // A serial joined with a slash, dash or underscore belongs to the
-    // reference. A date with a time still starts its own field.
-    if (end && (text[i] !== '.' || end >= span.end || !/[/_-]/.test(text[end]!))) {
-      span.end = i;
-      if ((fields.get(span.start) ?? 0) < i) span.priority = PRIORITY.labelledReference;
-      return;
-    }
+    if (digits < 3 || !/[ :._+#·–/-]/.test(text[i]!)) continue;
+    const field = fields.get(i + 1);
+    if (!field) continue;
+    // A date joined to a serial can be inside a longer reference.
+    if (field.kind === 'date' && field.end < span.end && /[/_-]/.test(text[field.end]!)) continue;
+    if (field.kind !== 'amount' && field.kind !== 'date' && !/[ :.]/.test(text[i]!)) continue;
+    span.end = i;
+    if ((first?.end ?? 0) < i) span.priority = PRIORITY.labelledReference;
+    return;
   }
 }
 
@@ -1781,10 +1787,10 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
   // needs replacing. In that case use ordinary id precedence.
   if (keepIds) return spans.map((s) => s.kind === 'id' && s.priority === PRIORITY.labelledReference
     ? { ...s, priority: PRIORITY.known } : s);
-  const fields = new Map<number, number>();
+  const fields = new Map<number, Span>();
   for (const s of spans) {
     if (s.kind === 'phone' || s.kind === 'date' || s.kind === 'amount' || s.priority === PRIORITY.typedId) {
-      fields.set(s.start, Math.max(fields.get(s.start) ?? 0, s.end));
+      if (s.end > (fields.get(s.start)?.end ?? 0)) fields.set(s.start, s);
     }
   }
   if (!spans.some((s) => s.kind === 'id' && s.priority !== PRIORITY.id && s.priority !== PRIORITY.typedId)) return spans;
@@ -1793,7 +1799,7 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
   for (const s of spans.slice().sort((a, b) => a.start - b.start || b.end - a.end)) {
     if (s.kind === 'id' && s.priority === PRIORITY.id && (!generic || s.end > generic.end)) generic = s;
     if (outer && s.end <= outer.end && (s.start > outer.start || s.end < outer.end)
-      && (fields.get(s.start) === s.end || s.priority === PRIORITY.labelledReference)) {
+      && (fields.get(s.start)?.end === s.end || s.priority === PRIORITY.labelledReference)) {
       if (typedQualifier(text, s, outer)) {
         outer.priority = PRIORITY.labelledId;
         outer = undefined;
@@ -1808,8 +1814,8 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
         && /^(?:-(?:[a-z]{2,}|\d{1,2}))*$/i.test(text.slice(s.end, generic.end));
       if (!file) generic.priority = s.priority;
     }
-    if ((fields.get(s.start) ?? 0) >= s.end) continue;
-    if (s.priority === PRIORITY.labelledId && fields.size) separateFields(text, s, fields);
+    if ((fields.get(s.start)?.end ?? 0) >= s.end) continue;
+    if (s.priority !== PRIORITY.known && fields.size) separateFields(text, s, fields);
     if ((!outer || s.end > outer.end) && !/\s/.test(text.slice(s.start, s.end))) outer = s;
   }
   return spans;

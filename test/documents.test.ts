@@ -36,6 +36,7 @@ const documents = [
   'Order:|4512|:2 copies',
   'Ref: |AC.log.842|',
   'Ref: |AC.log-842|',
+  'Referencia: |EXP+2026·99102#4|',
   'Order:|4512|:125 copies',
   'Issued to |Nara Solene Brumalta Valdoria Quillon|.',
   '|Gran Vía 14, piso 3, puerta 19, CP 28471 Valdoria|',
@@ -631,6 +632,27 @@ it.each(['192.0.2.1/24', '192.0.2.1:8080', '12345678Z/2026', '12345678Z-2026'])(
     expect(result.texts[1]).toBe(alone);
     expect(result.texts[0]).toBe('Ref: ' + alone);
     expect(result.texts[2]).toBe('Ref: ' + alone + '.' + result.texts[3]);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each(['Invoice: ', 'NIF: 12345678Z/', 'Ref: 192.0.2.1:8080.'])('C2: %s preserves the time and independent date shift', (prefix) => {
+  const texts = [prefix + '2027-03-19T13:00:00Z', '2027-03-19', prefix.trimEnd()];
+  for (const keep of [[], ['date' as const], ['id' as const]]) {
+    const result = blind(texts, { seed: '42', keep });
+    const label = prefix.endsWith(' ') ? prefix : result.texts[2]!;
+    expect(result.texts[0]).toBe(label + result.texts[1] + 'T13:00:00Z');
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each(['–', '/', '+', '_', '-'])('C4: an amount after %s keeps its own scale beside a reference', (sep) => {
+  const texts = ['Order: 4512' + sep + '120000 EUR', 'Order: 4512', '120000 EUR'];
+  for (const keep of [[], ['amount' as const], ['id' as const]]) {
+    const result = blind(texts, { seed: '42', keep });
+    expect(result.texts[0]).toBe(result.texts[1] + sep + result.texts[2]);
     expect(result.leaks.ok).toBe(true);
     expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
   }
