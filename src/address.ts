@@ -123,7 +123,7 @@ const LOCALITY_PIECES: RegExp[] = [
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
 // A label can also be a name word ("Case Hollow"). Require a value with digits.
-const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:your|su|my|see|support)${SP})?(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|confirmation|verification)(?![\\p{L}\\p{N}])(?=[ \\t:#=.]+[a-z._/-]*\\d)`, 'iu');
+const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:your|su|my|see|support)${SP})?(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|(?:confirmation|verification)(?:${SP}(?:code|number))?)(?![\\p{L}\\p{N}])(?=[ \\t:#=.]+[a-z._/-]*\\d)`, 'iu');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
@@ -164,7 +164,12 @@ function localityEnd(text: string, street: RegExpMatchArray, alternatives?: Arra
   return end;
 }
 
-const LOCALITY_LINE = new RegExp(`^(?:${LOCALITY_PIECES.map((r) => r.source).join('|')})$`, 'u');
+const LOCALITY = LOCALITY_PIECES.map((r) => r.source).join('|');
+const LOCALITY_LINE = new RegExp(`^(?:${LOCALITY})$`, 'u');
+// A labelled block also accepts a lowercase locality. Allow another
+// field after the locality, even with words before its ID label.
+const BEFORE_FIELD = new RegExp(`^(?:${LOCALITY}|${UNIT}|${BOX})(?![\\p{L}\\p{N}])`, 'u');
+const BLOCK_LOCALITY = new RegExp(BEFORE_FIELD.source, 'iu');
 const UNIT_LINE = new RegExp(`^(?:${UNIT}|${BOX})$`, 'u');
 const TOWN_LINE = new RegExp(`^${TOWN}$`, 'u');
 const NAME_THEN_COMMA = new RegExp(`^(${TOWN}),${OPT_SP}`, 'u');
@@ -261,11 +266,12 @@ export function detectAddresses(text: string): AddressSpans {
   };
   // A locality can share a continuation line with another field. Preserve
   // an independently recognisable prefix and stop the block at the field.
-  const endsAtField = (line: string, at: number): boolean => {
+  const endsAtField = (line: string, at: number, labelled = false): boolean => {
     const field = NEXT_FIELD.exec(line);
     if (!field) return false;
     const prefix = bare(line.slice(0, field.index).trimEnd());
-    if (LOCALITY_LINE.test(prefix) || UNIT_LINE.test(prefix)) add(at, at + prefix.length);
+    const part = (labelled ? BLOCK_LOCALITY : BEFORE_FIELD).exec(prefix)?.[0];
+    if (part) add(at, at + part.length);
     return true;
   };
   const all = lines(text);
@@ -299,7 +305,7 @@ export function detectAddresses(text: string): AddressSpans {
         continue;
       }
       const end = streetLine(l.content);
-      if (street && end < 0 && endsAtField(c, l.at)) break;
+      if (street && end < 0 && endsAtField(c, l.at, true)) break;
       if (end > 0 || LOCALITY_LINE.test(c) || UNIT_LINE.test(c) || (street && TOWN_LINE.test(c))) {
         add(l.at, l.at + (end > 0 ? end : c.length));
         street = true;

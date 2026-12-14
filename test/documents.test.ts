@@ -924,3 +924,18 @@ it.each(['Issued to Aud Valestren\nTotal: AUD 300', 'Sra. Nara Cad CAD 300'])('C
   // A currency spelling the original name still warrants a warning.
   expect(r.leaks.hits.some((hit) => hit.kind === 'person')).toBe(true);
 });
+
+it.each([', ', ' (', ' - ', ' – ', ' | ', ' / ', ': ', ' · ', ' [', '\t', '; ', '. '])('C59: a locality before a field separated by %j stays covered', (gap) => {
+  const block = 'Ship to: 77 Rowanvale Road\n';
+  for (const town of ['case hollow, OR 97399', 'Case Hollow, OR 97399', '28471 Valdoria']) {
+    for (const field of ['Your Order 88412', 'Confirmation Code: 824']) {
+      const suffix = gap === ' (' ? ')' : gap === ' [' ? ']' : '';
+      const texts = [block + town + gap + field + suffix, field];
+      const r = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+      expect(r.texts[1]).toContain('[REDACTED_ID_1]');
+      expect(r.texts[0]).toBe('Ship to: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]' + gap + r.texts[1] + suffix);
+      expect(r.leaks.ok).toBe(true);
+      expect(r.texts.map((t) => unblind(t, r.mapping).text)).toEqual(texts);
+    }
+  }
+});
