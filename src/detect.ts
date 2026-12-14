@@ -677,7 +677,8 @@ function labelledIds(text: string, out: Span[]): void {
         break;
       }
       if (text[ID_GROUP.lastIndex] === '%') {
-        const part = group.replace(/[./-]\d+$/, '');
+        if (/^\d{1,3}\.\d+$/.test(group)) break;
+        const part = group.replace(/[./-]\d+(?:\.\d+)?$/, '');
         if (part !== group && /\d/.test(part)) {
           end += 1 + part.length;
           digits += part.match(/\d/g)!.length;
@@ -690,7 +691,9 @@ function labelledIds(text: string, out: Span[]): void {
       digits += group.match(/\d/g)!.length;
     }
     const raw = text.slice(start, end);
-    if (digits < 3) continue;
+    // Two spaced alphanumeric groups can identify a short reference
+    // without borrowing digits from a percentage that follows it.
+    if (digits < 3 && !(digits === 2 && raw.includes(' ') && raw.split(' ').every((g) => /[A-Z]/.test(g)))) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
     const value = file || raw.includes('_') ? fileReference(raw, digits, file) : raw;
     if (/^\d{1,2}:\d{2}$/.test(value)) continue;

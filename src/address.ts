@@ -81,7 +81,7 @@ const EN_STREET = String.raw`(?<![\p{L}\p{N}.,$€£¥%/])(?:${UNIT},?${SP})?\d{
 
 const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${anyOf(['planta', 'piso'])}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
 const ES_GAP = `(?:${OPT_SP},${OPT_SP}|${SP})`;
-const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}\d{1,3})(?![\p{L}\p{N}])`;
+const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}(?:\d{1,3}(?:-?[A-Za-z])?|[A-Za-z]))(?![\p{L}\p{N}])`;
 const ES_UNIT = String.raw`(?:${ES_FLOOR}(?<door>${ES_GAP}?${ES_DOOR})?|${ES_DOOR}|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}(?<room>${SP}\d{1,3}))(?![\p{L}\p{N}])`;
 const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
 const ES_NAME = String.raw`(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}`;
@@ -98,16 +98,17 @@ const BOX = String.raw`(?:P\.?[ \t]?O\.?${SP}${ci('Box')}|${ci('Apartado')}(?:${
 const STREET_RE = new RegExp(`${EN_STREET}|${ES_STREET}|(?<![\\p{L}\\p{N}])${BOX}`, 'gu');
 
 /** What may follow a street on its line, one piece at a time, each from where the last ended. */
+const CP = String.raw`[Cc]\.?[Pp]\.?:?`;
 const LOCALITY_PIECES: RegExp[] = [
   // Brookhaven, OR 97399 / Ottawa, ON K1A 0B9
   new RegExp(`${TOWN},?${SP}(?:${US_REGION}${SP}${US_ZIP}|${REGION}${SP}${CA_POST})(?![\\p{L}\\p{N}])`, 'uy'),
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
   // The town and five-digit postcode can appear in either order.
-  new RegExp(`(?:[Cc]\\.?[Pp]\\.?:?${SP})?\\d{5}${SP}${TOWN}`, 'uy'),
+  new RegExp(`(?:${CP}${SP})?\\d{5}${SP}${TOWN}`, 'uy'),
   new RegExp(`${TOWN},?${SP}\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
-  new RegExp(`(?:${US_REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
+  new RegExp(`(?:(?:${US_REGION}|${CP})${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
 /** A town alone, as a comma piece. */
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
