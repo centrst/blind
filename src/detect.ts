@@ -7,7 +7,7 @@ import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, s
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
 import { literalLongest, literalPresence } from './literal-index.js';
 import { TextLanguage } from './language.js';
-import { AT_SRC, CLOSINGS, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ID_LABEL, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
+import { AT_SRC, CLOSINGS, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ID_LABEL, NEXT_FIELD, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
 import { BlindError, isBlindErrorKind, type BlindErrorKind } from './errors.js';
 import { matches } from './matches.js';
@@ -1046,9 +1046,13 @@ export const cueDetector: Detector = {
     for (const m of text.matchAll(RECIPIENT_RE)) {
       const names = [...m.groups!.name!.matchAll(RECIPIENT_NAME)];
       for (const name of names) {
-        if (!/\s/.test(name[0]) && (names.length === 1 || /,[ \t]*$/.test(m.groups!.name!.slice(0, name.index)))) continue;
-        if (TITLE_FIRST.test(name[0]) || /\b(?:resources|citizens|departments?|recursos|ciudadanos|hacienda|dirección|petición)\b/i.test(name[0])) continue;
-        named(m.indices!.groups!.name![0] + name.index, name[0]);
+        const start = m.indices!.groups!.name![0] + name.index;
+        // A field label can be part of the capitalised run, with its value just beyond it.
+        const field = NEXT_FIELD.exec(text.slice(start, start + name[0].length + 32));
+        const run = name[0].slice(0, field?.index).trimEnd();
+        if (!/\s/.test(run) && (names.length === 1 || /,[ \t]*$/.test(m.groups!.name!.slice(0, name.index)))) continue;
+        if (TITLE_FIRST.test(run) || /\b(?:resources|citizens|departments?|recursos|ciudadanos|hacienda|dirección|petición)\b/i.test(run)) continue;
+        named(start, run);
       }
     }
     const lines = lineSpans(text);
@@ -1163,11 +1167,12 @@ function opensSentence(text: string, at: number): boolean {
 export const addressDetector: Detector = {
   name: 'address',
   detect(text) {
-    const { places, streets, recipients, inferred } = detectAddresses(text);
+    const { places, streets, recipients, inferred, fields } = detectAddresses(text);
     // A number alone under a street is weaker evidence than an ID match.
     const out: Span[] = [...places, ...streets].map(([start, end]) => ({
       start, end, kind: 'place', priority: inferred.has(start) ? PRIORITY.id - 1 : PRIORITY.address,
     }));
+    for (const [start, end] of fields) out.push({ start, end, kind: 'id', priority: PRIORITY.id - 1 });
     for (const [start, end] of recipients) {
       const kind = namedKind(text.slice(start, end));
       if (kind && end - start >= 2) out.push({ start, end, kind, priority: PRIORITY.cue });

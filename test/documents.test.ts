@@ -939,3 +939,28 @@ it.each([', ', ' (', ' - ', ' – ', ' | ', ' / ', ': ', ' · ', ' [', '\t', '; 
     }
   }
 });
+
+it.each(['CVV is 824', 'CVV2: 824', 'Confirmación es: 824', 'Order 88412', 'Confirmation Code: 824', 'Ref AB-1234', 'Your Order 88412 (2 items)'])('C2: the document field %s stays separate from a recipient or locality', (field) => {
+  const block = 'Ship to: 77 Rowanvale Road\nCase Hollow, OR 97399, ';
+  const texts = [block + field, 'Issued to Nara Brumalta Valdoria ' + field, field];
+  for (const replaceWith of ['placeholder', 'fake', 'random'] as const) {
+    const r = blind(texts, { seed: '42', replaceWith });
+    expect(r.texts[2]).not.toBe(field);
+    expect(r.texts[0]).not.toMatch(/Hollow|97399/);
+    expect(r.texts[1]).not.toMatch(/Nara|Brumalta|Valdoria/);
+    expect(r.texts[0]!.endsWith(', ' + r.texts[2])).toBe(true);
+    expect(r.texts[1]!.endsWith(' ' + r.texts[2])).toBe(true);
+    expect(r.leaks.ok).toBe(true);
+    expect(r.texts.map((t) => unblind(t, r.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each(['Gate code 4471', 'PO 11728', 'booking 88412', 'Order 47', 'Ref AB12', 'Tel 123456', 'Unit AB-1234'])('C59: a labelled block protects the locality and trailing %s', (field) => {
+  for (const gap of ['\n', ', ']) {
+    const t = 'Ship to: 77 Rowanvale Road\nCase Hollow, OR 97399' + gap + field;
+    const r = blind([t], { seed: '42', replaceWith: 'placeholder' });
+    expect(r.texts[0]).toBe('Ship to: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]' + gap + field.slice(0, field.lastIndexOf(' ') + 1) + '[REDACTED_ID_1]');
+    expect(r.leaks.ok).toBe(true);
+    expect(unblind(r.texts[0]!, r.mapping).text).toBe(t);
+  }
+});

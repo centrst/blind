@@ -388,3 +388,13 @@ export const ID_LABEL = [
   String.raw`póliza|poliza|N\.?H\.?C\.?|historia[ \t]+clínica|expediente|exp\.|siniestro|MRN`,
   String.raw`(?:invoice|order|case|claim|ticket|reference|referencia|ref\.?|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
 ].join('|');
+
+// A name or town can contain a label word ("Case Hollow"). Require a
+// following value with a digit. CVV2 and CVC2 already carry a digit in
+// the label itself, even after the code has been replaced.
+export const NEXT_FIELD = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:(?:your|su|my|see|support)[ \t]{1,3})?(?:cv[vc]2\b|` +
+  String.raw`(?:${ID_LABEL}|PO|code|booking|cv[vc]|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|(?:confirmation|verification)(?:[ \t]+(?:code|number))?)(?![\p{L}\p{N}])` +
+  String.raw`(?=(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?[ \t:#=.-]+(?:(?<value>(?:[a-z][a-z._/-]*)?\d[a-z0-9_-]*)|\[REDACTED_ID_)))`,
+  'diu',
+);

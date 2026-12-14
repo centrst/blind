@@ -10,7 +10,7 @@
  * a short one.
  */
 import { CURRENCY_CODES } from './amounts.js';
-import { CLOSINGS, ID_LABEL } from './names.js';
+import { CLOSINGS, NEXT_FIELD } from './names.js';
 import { esc } from './match.js';
 
 /** `word` in either letter case, letter by letter, so the patterns keep `\p{Lu}` meaning upper case. */
@@ -122,8 +122,6 @@ const LOCALITY_PIECES: RegExp[] = [
 /** A town alone, as a comma piece. */
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
-// A label can also be a name word ("Case Hollow"). Require a value with digits.
-const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:your|su|my|see|support)${SP})?(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|(?:confirmation|verification)(?:${SP}(?:code|number))?)(?![\\p{L}\\p{N}])(?=[ \\t:#=.]+[a-z._/-]*\\d)`, 'iu');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
@@ -207,6 +205,8 @@ export interface AddressSpans {
   places: Array<[number, number]>;
   /** Starts of continuation lines inferred only from a number at either edge. */
   inferred: Set<number>;
+  /** Values terminating a labelled address block, even when shorter than a standalone ID. */
+  fields: Array<[number, number]>;
   /** Shorter alternatives if a date, amount or phone starts in the optional tail. */
   streets: Array<[number, number]>;
   /** The line of a labelled block above its street: a person or company the caller's detector context decides. */
@@ -254,6 +254,7 @@ function streetLine(content: string): number {
 export function detectAddresses(text: string): AddressSpans {
   const places: Array<[number, number]> = [];
   const inferred = new Set<number>();
+  const fields: Array<[number, number]> = [];
   const recipients: Array<[number, number]> = [];
   const streets: Array<[number, number]> = [];
   const held = new Uint8Array(text.length);
@@ -269,6 +270,10 @@ export function detectAddresses(text: string): AddressSpans {
   const endsAtField = (line: string, at: number, labelled = false): boolean => {
     const field = NEXT_FIELD.exec(line);
     if (!field) return false;
+    const value = field.indices?.groups?.value;
+    if (labelled && value && value[1] === line.length && value[1] - value[0] >= 2) {
+      fields.push([at + value[0], at + value[1]]);
+    }
     const prefix = bare(line.slice(0, field.index).trimEnd());
     const part = (labelled ? BLOCK_LOCALITY : BEFORE_FIELD).exec(prefix)?.[0];
     if (part) add(at, at + part.length);
@@ -332,9 +337,17 @@ export function detectAddresses(text: string): AddressSpans {
       }
       // Any other line that starts or ends with a number is the address in a layout or case the patterns do not
       // read (`4417 larkspur hollow rd`, `brookhaven, OR 97399`), not a sentence with a number inside it.
-      if (digitEdge(c)) {
-        if (street) inferred.add(l.at);
-        add(l.at, l.at + c.length);
+      const field = NEXT_FIELD.exec(c);
+      const candidate = field ? bare(c.slice(0, field.index).trimEnd()) : c;
+      if (digitEdge(candidate)) {
+        if (street) {
+          inferred.add(l.at);
+          // Keep the locality if a stronger detector takes the rest of the line.
+          const place = BLOCK_LOCALITY.exec(candidate)?.[0];
+          if (place && candidate[place.length] === ',') streets.push([l.at, l.at + place.length]);
+        }
+        add(l.at, l.at + candidate.length);
+        if (field) break;
         street = true;
         continue;
       }
@@ -384,7 +397,7 @@ export function detectAddresses(text: string): AddressSpans {
     add(s, e);
   }
   places.sort((a, b) => a[0] - b[0]);
-  return { places, streets, recipients, inferred };
+  return { places, streets, recipients, inferred, fields };
 }
 
 const KEEP_WORDS: ReadonlySet<string> = new Set(
