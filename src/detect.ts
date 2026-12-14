@@ -553,7 +553,9 @@ export const idDetector: Detector = {
     const digitsInTech = insideOf(tech);
     for (const m of text.matchAll(ID_DIGITS_RE)) {
       if (digitsInTech(m.index, m.index + m[0].length)) continue;
-      if (m[0].includes('/') && /\b(?:ratio|score|stock)[: \t]+$/i.test(text.slice(Math.max(0, m.index - 16), m.index))) continue;
+      // Longer denominators already qualify as IDs on their own.
+      if (/\/\d{5}$/.test(m[0]) && /\b(?:ratio|score|stock)[: \t]+$/i.test(text.slice(Math.max(0, m.index - 16), m.index))
+        && !FILE_SUFFIX.test(text.slice(m.index + m[0].length, m.index + m[0].length + 80))) continue;
       out.push({ start: m.index, end: m.index + m[0].length, kind: 'id', priority: PRIORITY.id });
     }
     return out.concat(alphanumeric);
@@ -597,7 +599,7 @@ const HONORIFIC_RE = new RegExp(
 );
 // Card codes are numeric. Confirmation codes can also mix letters and digits.
 const CARD_CODE = /(?<![\p{L}\p{N}])cv[vc]2?\b(?:[ \t]+(?:es|is))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4})(?![\p{L}\p{N}])/giud;
-const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4}(?:[ \t]+\d{3,4}(?![/%-]|\.\d)){1,3}|[a-z0-9]+(?:(?:[-_/]|\.(?=\d))[a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
+const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4}(?:[ \t]+\d{3,4}(?!(?:[.,]\d+)?[ \t]*%)){1,3}|[a-z0-9]+(?:(?:[-_/]|\.(?=\d))[a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
 const EXPIRY_RE = /(?<![\p{L}\p{N}])(?:expires|expir(?:y|ation)(?: date)?|exp\.?|valid thr(?:u|ough)|vencimiento|caduca|caducidad)(?:[ \t]*:)?[ \t]*(?<value>(?:0[1-9]|1[0-2])\/(?:\d{4}|\d{2}))(?![\p{L}\p{N}/])/giud;
 const LABELLED_ID_RE = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})(?:[ \t]*(?:n[uú]mero|n[º°o]\.?|#))?(?:[ \t]*(?:[:.#=]|-(?=[ \t])))?[ \t]*(?=[a-z0-9])`,
@@ -623,7 +625,7 @@ function securityCodes(text: string, out: Span[]): void {
     const value = m.groups!.value!;
     const digits = value.match(/\d/g)?.length ?? 0;
     if (digits < 2 || value.length < 3 || (digits === 2 && value.length < 4)) continue;
-    if (/^(?:%|[ \t]+(?:minutes|minutos|hours|horas|palabras)\b)/i.test(text.slice(end, end + 16))) continue;
+    if (/^(?:(?:,\d+)?[ \t]*%|[ \t]+(?:minutes|minutos|hours|horas|palabras)\b)/i.test(text.slice(end, end + 16))) continue;
     if (/^(?:19|20)\d{2}$/.test(value) && /^[a-zó]+[ \t]+\d/i.test(m[0])) continue;
     out.push({ start, end, kind: 'id', priority: PRIORITY.labelledId });
   }
@@ -649,6 +651,12 @@ function fileReference(raw: string, digits: number, file: boolean): string {
     cut -= part.length + 1;
   }
   return raw.slice(0, cut);
+}
+
+// Two groups containing both a letter and a digit can be a short reference.
+function shortGroupedId(raw: string): boolean {
+  const groups = raw.split(' ');
+  return groups.length === 2 && groups.every((g) => /[a-z]/i.test(g) && /\d/.test(g));
 }
 
 function labelledIds(text: string, out: Span[]): void {
@@ -677,7 +685,7 @@ function labelledIds(text: string, out: Span[]): void {
         break;
       }
       if (/^(?:,\d+)?[ \t]*%/.test(text.slice(ID_GROUP.lastIndex, ID_GROUP.lastIndex + ID_WINDOW))) {
-        if (/^\d{1,3}\.\d+$/.test(group)) break;
+        if (text[ID_GROUP.lastIndex] !== ',' && /^\d{1,3}\.\d+$/.test(group)) break;
         const part = group.replace(/[./-]\d+(?:\.\d+)?$/, '');
         if (part !== group && /\d/.test(part)) {
           end += 1 + part.length;
@@ -691,9 +699,7 @@ function labelledIds(text: string, out: Span[]): void {
       digits += group.match(/\d/g)!.length;
     }
     const raw = text.slice(start, end);
-    // Two spaced alphanumeric groups can identify a short reference
-    // without borrowing digits from a percentage that follows it.
-    if (digits < 3 && !(digits === 2 && raw.includes(' ') && raw.split(' ').every((g) => /[a-z]/i.test(g)))) continue;
+    if (digits < 3 && !shortGroupedId(raw)) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
     const value = file || raw.includes('_') ? fileReference(raw, digits, file) : raw;
     if (/^\d{1,2}:\d{2}$/.test(value)) continue;
@@ -1793,7 +1799,8 @@ function separateFields(text: string, span: Span, fields: Map<number, Span>, lis
   let digits = 0;
   for (let i = span.start; i < span.end; i++) {
     if (/\d/.test(text[i]!)) digits++;
-    if (digits < 3 || !/[ :._+#·–/-]/.test(text[i]!)) continue;
+    if (!/[ :._+#·–/-]/.test(text[i]!)) continue;
+    if (digits < 3 && !(text[i] === ' ' && shortGroupedId(text.slice(span.start, i)))) continue;
     const field = fields.get(i + 1);
     if (!field) {
       if (!listed.has(i + 1)) continue;

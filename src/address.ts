@@ -105,8 +105,8 @@ const LOCALITY_PIECES: RegExp[] = [
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
   // The town and five-digit postcode can appear in either order.
-  new RegExp(`(?:${CP})?\\d{5}${SP}${TOWN}`, 'uy'),
-  new RegExp(`${TOWN},?${SP}\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
+  new RegExp(`(?:${TOWN},${SP})?(?:${CP})?\\d{5}${SP}${TOWN}`, 'uy'),
+  new RegExp(`${TOWN},?${SP}(?:${CP})?\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
   new RegExp(`(?:${US_REGION}${SP}|${CP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
@@ -284,7 +284,16 @@ export function detectAddresses(text: string): AddressSpans {
       const inline = STREET_RE.exec(l.content);
       if (inline && inline.index === from) {
         if (named) recipients.push([l.at, l.at + (named[1] as string).length]);
-        const end = localityEnd(l.content, inline);
+        let end = localityEnd(l.content, inline);
+        // Keep the numeric block fallback for unfamiliar units after a
+        // comma, but stop before a new field or sentence.
+        const tail = c.slice(end);
+        NEXT_FIELD.lastIndex = 0;
+        if (tail.startsWith(',') && !/[.:;!?]/.test(tail) && digitEdge(tail)
+          && !NEXT_FIELD.test(tail.slice(1).trimStart())) {
+          streets.push([l.at + from, l.at + end]);
+          end = c.length;
+        }
         add(l.at + from, l.at + end);
         street = true;
         // An address that ends its line goes on below (`Ship to: ..., 4417 Larkspur Hollow Rd` then the locality);
