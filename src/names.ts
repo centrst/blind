@@ -395,6 +395,6 @@ export const ID_LABEL = [
 export const NEXT_FIELD = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:(?:your|su|my|see|support|gate)[ \t]{1,3})?(?:` +
   String.raw`(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|(?:confirmation|verification)(?:[ \t]+(?:code|number))?)(?![\p{L}\p{N}])` +
-  String.raw`(?=(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?[ \t:#=.-]+(?:(?<value>(?:[a-z][a-z._/-]{0,30})?\d[a-z0-9_-]*)|\[REDACTED_ID_\d+\]))|cv[vc]2\b)`,
+  String.raw`(?=(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?[ \t:#=.-]+(?:(?<value>(?:[a-z][a-z._/+#·–-]{0,30})?\d(?:[a-z0-9_-]|[./+#·–](?=[a-z0-9]))*)|\[REDACTED_ID_\d+\]))|cv[vc]2\b)`,
   'diu',
 );

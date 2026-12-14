@@ -167,7 +167,8 @@ const LOCALITY_LINE = new RegExp(`^(?:${LOCALITY})$`, 'u');
 // A labelled block also accepts a lowercase locality. Allow another
 // field after the locality, even with words before its ID label.
 const BEFORE_FIELD = new RegExp(`^(?:${LOCALITY}|${UNIT}|${BOX}|${ES_UNIT})(?![\\p{L}\\p{N}])`, 'u');
-const BLOCK_TOWN = new RegExp(`^${TOWN}(?:,${SP}${US_REGION})?$`, 'iu');
+const BLOCK_LINE = new RegExp(LOCALITY_LINE.source, 'iu');
+const BLOCK_TOWN = new RegExp(`^(${TOWN}(?:,${SP}${US_REGION})?)[ \\t,;:|/·–(\\[-]*$`, 'iu');
 const BLOCK_FIELDS = new RegExp(NEXT_FIELD.source, 'gdiu');
 const BLOCK_LOCALITY = new RegExp(BEFORE_FIELD.source, 'iu');
 const UNIT_LINE = new RegExp(`^(?:${UNIT}|${BOX})$`, 'u');
@@ -271,7 +272,6 @@ export function detectAddresses(text: string): AddressSpans {
   // locality pieces, so a kept address cannot swallow a neighbouring ID.
   const endsAtField = (line: string, at: number, labelled = false): boolean => {
     let cursor = 0;
-    let town: [number, number] | undefined;
     const locality = (end: number): void => {
       const segment = line.slice(cursor, end);
       const gap = /^[ \t,;:|/·–()-]*/u.exec(segment)![0].length;
@@ -288,12 +288,12 @@ export function detectAddresses(text: string): AddressSpans {
         if (!part) break;
         length = from + part[0].length;
       }
-      if (length) {
-        if (town) add(...town);
-        add(start, start + length);
+      // As on a line of its own, a town in a labelled block can omit the postcode.
+      if (!length && labelled) {
+        const town = BLOCK_TOWN.exec(rest)?.[1];
+        if (town && (end < line.length || TOWN_LINE.test(town)) && !SIGN_OFF.has(town.toLowerCase()) && !COUNTRY_RE.test(town)) length = town.length;
       }
-      // A reference can interrupt a town and its region or postcode.
-      town = labelled && !length && BLOCK_TOWN.test(rest) ? [start, start + rest.length] : undefined;
+      if (length) add(start, start + length);
     };
     for (const field of line.matchAll(BLOCK_FIELDS)) {
       if (field.index < cursor) continue;
@@ -325,13 +325,12 @@ export function detectAddresses(text: string): AddressSpans {
       const next = all[j] as Line;
       if (next.content === '' || LABEL_RE.test(next.content)) break;
       if (FIELD_LINE.test(next.content) && !CARE_OF.test(next.content)) {
-        // A final labelled ID can share its line with the locality.
-        if (NEXT_FIELD.exec(next.content)?.index === 0) block.push(next);
-        break;
+        if (NEXT_FIELD.exec(next.content)?.index !== 0) break;
       }
       block.push(next);
     }
     let street = false;
+    let afterField = false;
     let notes = 0;
     for (const l of block) {
       const c = bare(l.content);
@@ -344,7 +343,17 @@ export function detectAddresses(text: string): AddressSpans {
         continue;
       }
       const end = streetLine(l.content);
-      if (street && end < 0 && endsAtField(c, l.at, true)) break;
+      if (street && end < 0 && endsAtField(c, l.at, true)) {
+        afterField = true;
+        continue;
+      }
+      // A reference can sit between the street and the postcode. Resume
+      // only at a recognised locality, never at an arbitrary numeric line.
+      if (afterField) {
+        if (!BLOCK_LINE.test(c)) break;
+        add(l.at, l.at + c.length);
+        continue;
+      }
       if (end > 0 || LOCALITY_LINE.test(c) || UNIT_LINE.test(c) || (street && TOWN_LINE.test(c))) {
         add(l.at, l.at + (end > 0 ? end : c.length));
         street = true;

@@ -996,3 +996,30 @@ it.each(['Apt 2B', 'P.O. Box 12', 'local 3', '3º B'])('C59: the locality betwee
   expect(r.leaks.ok).toBe(true);
   expect(unblind(r.texts[0]!, r.mapping).text).toBe(text);
 });
+
+it.each(['PO 11728', 'Order 88412', 'Gate code 4471', 'Ref: AB-1234'])('C59: an intervening %s keeps the next locality in the address block', (field) => {
+  for (const gap of ['\n', ',\r\n']) {
+    const text = 'Ship to: 77 Rowanvale Road\n' + field + gap + 'Case Hollow, OR 97399';
+    const r = blind([text], { seed: '42', replaceWith: 'placeholder' });
+    expect(r.texts[0]).toBe('Ship to: [REDACTED_PLACE_1]\n' + field.slice(0, field.lastIndexOf(' ') + 1) + '[REDACTED_ID_1]' + gap + '[REDACTED_PLACE_2]');
+    expect(r.leaks.ok).toBe(true);
+    expect(unblind(r.texts[0]!, r.mapping).text).toBe(text);
+  }
+});
+
+it.each(['2026/54321', '451.892', 'A3-B4', 'AB+54321'])('C2: the reference %s beside a locality matches its filename copy', (id) => {
+  for (const town of ['Case Hollow, OR 97399', 'Case Hollow']) {
+    const field = 'Factura: ' + id;
+    const texts = [town + ', ' + field, field + ', ' + town, town + '\n' + field].map((line) => 'Ship to: 77 Rowanvale Road\n' + line);
+    texts.push('venta_' + id + '.pdf');
+    for (const keep of [[], ['place'] as const]) {
+      const r = blind(texts, { seed: '42', replaceWith: 'placeholder', keep: [...keep] });
+      expect(r.texts).toEqual(texts.map((text) => {
+        const protectedId = text.replace(id, '[REDACTED_ID_1]');
+        return keep.length ? protectedId : protectedId.replace('77 Rowanvale Road', '[REDACTED_PLACE_1]').replace(town, '[REDACTED_PLACE_2]');
+      }));
+      expect(r.leaks.ok).toBe(true);
+      expect(r.texts.map((t) => unblind(t, r.mapping).text)).toEqual(texts);
+    }
+  }
+});
