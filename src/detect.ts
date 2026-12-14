@@ -409,7 +409,7 @@ export const phoneDetector: Detector = {
 
 // A year and serial, including in filenames. Four digits after the slash could be another year.
 const ID_DIGITS_RE = /(?<![\p{L}\p{N}])(?:(?:19|20)\d{2}\/\d{5,}|(?<!_)\d{6,}(?!_))(?![\p{L}\p{N}])/gu;
-// After an underscore require a file extension, so variable names stay intact.
+// At an underscore, simple tokens need an extension to distinguish them from variable names.
 const ID_ALNUM_RE = /(?<![\p{L}\p{N}])[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![\p{L}\p{N}])/gu;
 const FILE_EXTENSION = /\.(?:pdf|csv|docx?|xlsx?|txt|xml|zip|jpe?g|png|log|json|tiff?|webp|html?|rtf|od[ts])\b(?![-.+#·–/:](?![a-z]+:)[a-z0-9])/i;
 const FILE_SUFFIX = new RegExp(String.raw`^(?:[_-][a-z0-9]+)*${FILE_EXTENSION.source}(?!\()`, 'i');
@@ -531,7 +531,7 @@ export const idDetector: Detector = {
           continue;
         }
       }
-      if (filename && !FILE_SUFFIX.test(text.slice(end, end + 80))) continue;
+      if (filename && !/[-/]/.test(t) && !FILE_SUFFIX.test(text.slice(end, end + 80))) continue;
       if (filename && /^(?:19|20)\d{6}$/.test(t) && validDay(t.slice(0, 4), t.slice(4, 6), t.slice(6))) continue;
       if (technical(text, start, end)) {
         tech.push([start, end]);
@@ -788,9 +788,20 @@ function repeatLocalities(texts: string[], found: Span[][]): void {
   const find = alternativesMatcher(towns.sort((a, b) => b.length - a.length).map(literalAtoms), BEFORE, AFTER, 'u');
   texts.forEach((text, i) => {
     const sk = skeleton(text);
-    const copies = find(sk.text).map(([a, b]) => ({
-      start: sk.from[a]!, end: pastMarks(text, sk.from[b - 1]! + 1), kind: 'place' as const, priority: PRIORITY.known, meta: LOCALITY,
-    })).filter(({ start, end }) => !lowerCased(text.slice(start, end)));
+    const copies: Span[] = [];
+    const spans = found[i]!;
+    let next = 0;
+    for (const [a, b] of find(sk.text)) {
+      const start = sk.from[a]!;
+      const end = pastMarks(text, sk.from[b - 1]! + 1);
+      if (lowerCased(text.slice(start, end))) continue;
+      // A town may contain a shared surname. Never cut into a longer name.
+      while (next < spans.length && spans[next]!.end <= start) next++;
+      let j = next;
+      while (j < spans.length && spans[j]!.start < end) j++;
+      if (spans.slice(next, j).some((hit) => hit.kind !== 'person' || hit.start < start || hit.end > end)) continue;
+      copies.push({ start, end, kind: 'place', priority: PRIORITY.known, meta: LOCALITY });
+    }
     if (copies.length) found[i] = resolveSpans([...found[i]!, ...copies]);
   });
 }
@@ -1762,13 +1773,14 @@ function separateFields(text: string, span: Span, fields: Map<number, Span>): vo
     const field = fields.get(i + 1);
     if (!field) continue;
     // A date joined to a serial can be inside a longer reference.
-    if (field.kind === 'date' && field.end < span.end && /[/_-]/.test(text[field.end]!)) continue;
+    if (field.kind === 'date' && field.end < span.end && /[/_-]/.test(text[field.end]!) && !fields.has(field.end + 1)) continue;
     // Compact phone-shaped digits can be an invoice serial. A spaced
     // phone or a field running beyond the token is a separate value.
     if (field.kind === 'phone' && /[/_-]/.test(text[i]!)
-      && field.end <= span.end && !/\s/.test(text.slice(field.start, field.end))) continue;
+      && field.end <= span.end && !/\s/.test(text.slice(span.start, field.end))) continue;
     span.end = i;
-    span.priority = (first?.end ?? 0) < i ? PRIORITY.labelledReference : PRIORITY.labelledId;
+    const standalone = first && (first.end >= i || /\s/.test(text.slice(first.end, i)));
+    span.priority = standalone ? PRIORITY.labelledId : PRIORITY.labelledReference;
     return;
   }
 }
@@ -1790,13 +1802,13 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
   // needs replacing. In that case use ordinary id precedence.
   if (keepIds) return spans.map((s) => s.kind === 'id' && s.priority === PRIORITY.labelledReference
     ? { ...s, priority: PRIORITY.known } : s);
+  if (!spans.some((s) => s.kind === 'id' && s.priority !== PRIORITY.id && s.priority !== PRIORITY.typedId)) return spans;
   const fields = new Map<number, Span>();
   for (const s of spans) {
-    if (s.kind === 'phone' || s.kind === 'date' || s.kind === 'amount' || s.priority === PRIORITY.typedId) {
+    if (s.kind !== 'id' || s.priority === PRIORITY.typedId) {
       if (s.end > (fields.get(s.start)?.end ?? 0)) fields.set(s.start, s);
     }
   }
-  if (!spans.some((s) => s.kind === 'id' && s.priority !== PRIORITY.id && s.priority !== PRIORITY.typedId)) return spans;
   let outer: Span | undefined;
   let generic: Span | undefined;
   for (const s of spans.slice().sort((a, b) => a.start - b.start || b.end - a.end)) {
@@ -1815,7 +1827,8 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
       const file = FILE_SUFFIX.test(text.slice(generic.end, generic.end + 80))
         && /^(?:[a-z]+-)*$/i.test(text.slice(generic.start, s.start))
         && /^(?:-(?:[a-z]{2,}|\d{1,2}))*$/i.test(text.slice(s.end, generic.end));
-      if (!file) generic.priority = s.priority;
+      // A generic token can contain more fields than the listed reference.
+      if (!file) generic.priority = Math.min(PRIORITY.known, s.priority!);
     }
     if ((fields.get(s.start)?.end ?? 0) >= s.end) continue;
     if (s.priority !== PRIORITY.known && fields.size) separateFields(text, s, fields);

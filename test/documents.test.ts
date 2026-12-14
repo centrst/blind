@@ -654,6 +654,9 @@ it.each([
   ['Ref: QX-842', '–', '781 459 837'],
   ['Ref: QX-842', '/', '781 459 837'],
   ['Ref: QX-842', '·', '12345678Z'],
+  ['Ref: 4512', '_', 'ES9297310630357129854623'],
+  ['Ref: 4512', '#', 'quill@marrow.example'],
+  ['Ref: 4512', '_', 'https://marrow.example/x'],
 ] as const)('C4: adjacent fields keep their own replacements in %s%s%s', (first, sep, second) => {
   const texts = [first + sep + second, first, second];
   for (const keep of [[], ['amount' as const], ['id' as const], ['date' as const], ['phone' as const]]) {
@@ -662,4 +665,52 @@ it.each([
     expect(result.leaks.ok).toBe(true);
     expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
   }
+});
+
+it('C2: a repeated town cannot displace a company containing it', () => {
+  const texts = ['City: Valdoria', 'Company: Brumalta Valdoria Partners Ltd'];
+  for (const keep of [[], ['place' as const]]) {
+    const result = blind(texts, { seed: '42', replaceWith: 'placeholder', keep });
+    expect(result.texts[1]).toBe('Company: [REDACTED_ORG_1]');
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it('C5: a date between a qualified IP and a price still shifts independently', () => {
+  const texts = ['Ref: 192.0.2.1:8080.2027-03-19/120000 EUR', 'Ref: 192.0.2.1:8080', '2027-03-19', '120000 EUR'];
+  for (const keep of [[], ['date' as const], ['id' as const], ['amount' as const]]) {
+    const result = blind(texts, { seed: '42', keep });
+    expect(result.texts[0]).toBe(result.texts[1] + '.' + result.texts[2] + '/' + result.texts[3]);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each(['DNI: 12345678Z', 'Ref: 192.0.2.1:8080', 'Ref: 2027-03-19'])('C2: %s keeps its type before a number and a price', (label) => {
+  const texts = [label + ' 4512 120000 EUR', label, '120000 EUR'];
+  for (const keep of [[], ['date' as const]]) {
+    const result = blind(texts, { seed: '42', keep });
+    expect(result.texts[0]!.startsWith(result.texts[1]! + ' ')).toBe(true);
+    expect(result.texts[0]!.endsWith(' ' + result.texts[2])).toBe(true);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each(['120000 EUR', '2028-05-01', '12345678Z'])('C2: a listed reference in a longer token cannot absorb %s', (field) => {
+  const value = '2027-03-19/927';
+  const texts = ['Use AB-' + value + '/' + field, value, field];
+  const result = blind(texts, { seed: '42', known: [{ kind: 'id', value }] });
+  expect(result.texts[0]).toBe('Use AB-' + result.texts[1] + '/' + result.texts[2]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C2: a compound reference before an underscore needs no file extension', () => {
+  const texts = ['EXP-2026-7670_final', 'EXP-2026-7670_v2', 'build_123456_docs'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(['[REDACTED_ID_1]_final', '[REDACTED_ID_1]_v2', texts[2]]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
 });
