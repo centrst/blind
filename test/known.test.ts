@@ -1173,3 +1173,8 @@ describe('known values behind a Hebrew or Arabic glued prefix', () => {
     }
   });
 });
+
+it.each(['2027/53412', 'QV_5719', 'AB-53.19', 'YX+4321', 'GV#5812', 'TY–8427'])('C40: reports a surviving punctuated id in a filename by offset only (%s)', (value) => {
+  const input = leakInput([`file_${value}_copy.pdf`], [{ kind: 'id', value, known: true }]);
+  expect(checkLeaks(input).hits).toEqual([{ kind: 'id', textIndex: 0, offset: 5 }]);
+});

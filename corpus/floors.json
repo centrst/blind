@@ -3,7 +3,7 @@
     "recall": {
       "person": 85,
       "org": 98,
-      "place": 1,
+      "place": 84,
       "email": 100,
       "url": 100,
       "phone": 100,
@@ -30,7 +30,7 @@
     "recall": {
       "person": 99,
       "org": 99,
-      "place": 2,
+      "place": 85,
       "email": 100,
       "url": 100,
       "phone": 100,

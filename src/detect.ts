@@ -5,7 +5,7 @@ import { foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import { detectIds } from './ids.js';
 import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, spacedAtoms } from './match.js';
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
-import { literalPresence } from './literal-index.js';
+import { literalLongest, literalPresence } from './literal-index.js';
 import { TextLanguage } from './language.js';
 import { AT_SRC, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
@@ -400,8 +400,12 @@ export const phoneDetector: Detector = {
   },
 };
 
-const ID_DIGITS_RE = /(?<![\p{L}\p{N}_])\d{6,}(?![\p{L}\p{N}_])/gu;
-const ID_ALNUM_RE = /(?<![\p{L}\p{N}_])[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![\p{L}\p{N}_])/gu;
+// A year and serial, including in filenames. Four digits after the slash could be another year.
+const ID_DIGITS_RE = /(?<![\p{L}\p{N}])(?:(?:19|20)\d{2}\/\d{5,}|(?<!_)\d{6,}(?!_))(?![\p{L}\p{N}])/gu;
+// After an underscore require a file extension, so variable names stay intact.
+const ID_ALNUM_RE = /(?<![\p{L}\p{N}])[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![\p{L}\p{N}])/gu;
+const FILE_EXTENSION = /(?:_[a-z]{1,16})?\.(?:pdf|csv|docx?|xlsx?|txt|xml|zip|jpe?g|png|log|json|tiff?|webp|html?|rtf|od[ts])\b/i;
+const DATED_REFERENCE = /^\d{4}-\d{2}-\d{2}[/-]\d{3,}$/;
 
 /** A git object name: lower-case hex of an abbreviated or full SHA-1 or SHA-256, with a letter that has digits on both sides. */
 const GIT_SHA_RE = /^(?=[0-9a-f]*[0-9][a-f]+[0-9])(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/u;
@@ -503,28 +507,31 @@ export const idDetector: Detector = {
     const out: Span[] = [];
     // A run of digits inside technical text is part of it: the date of `claude-3-5-sonnet-20241022`.
     const tech: Array<[number, number]> = [];
+    const alphanumeric: Span[] = [];
     for (const m of text.matchAll(ID_ALNUM_RE)) {
-      const [s, e] = [m.index, m.index + m[0].length];
-      if (!/\d/.test(m[0]) || !technical(text, s, e)) continue;
-      tech.push([s, e]);
-      if (skuAt(text, s, e)) for (const span of typedInSku(text, s, e)) out.push(span);
+      const t = m[0];
+      const start = m.index;
+      const end = start + t.length;
+      if (!/\d/.test(t)) continue;
+      const filename = text[start - 1] === '_' || text[end] === '_';
+      if (filename && FILE_EXTENSION.exec(text.slice(end, end + 24))?.index !== 0) continue;
+      if (filename && /^(?:19|20)\d{6}$/.test(t) && validDay(t.slice(0, 4), t.slice(4, 6), t.slice(6))) continue;
+      if (technical(text, start, end)) {
+        tech.push([start, end]);
+        if (skuAt(text, start, end)) for (const span of typedInSku(text, start, end)) out.push(span);
+        continue;
+      }
+      if (t.length < 6 || (t.match(/\d/g) ?? []).length < 4) continue;
+      if (!/[A-Za-z]/.test(t) && !(filename && /^\d+$/.test(t))) continue;
+      if (/^[A-Za-z]\d-\d{4}$/.test(t)) continue; // Q4-2026
+      alphanumeric.push({ start, end, kind: 'id', priority: PRIORITY.id });
     }
     const digitsInTech = insideOf(tech);
     for (const m of text.matchAll(ID_DIGITS_RE)) {
       if (digitsInTech(m.index, m.index + m[0].length)) continue;
-      out.push({ start: m.index!, end: m.index! + m[0].length, kind: 'id', priority: PRIORITY.id });
+      out.push({ start: m.index, end: m.index + m[0].length, kind: 'id', priority: PRIORITY.id });
     }
-    const alnumInTech = insideOf(tech);
-    for (const m of text.matchAll(ID_ALNUM_RE)) {
-      const t = m[0];
-      if (alnumInTech(m.index, m.index + t.length)) continue;
-      const digits = (t.match(/\d/g) ?? []).length;
-      const letters = (t.match(/[A-Za-z]/g) ?? []).length;
-      if (t.length < 6 || letters < 1 || digits < 4) continue;
-      if (/^[A-Za-z]\d-\d{4}$/.test(t)) continue; // Q4-2026
-      out.push({ start: m.index!, end: m.index! + t.length, kind: 'id', priority: PRIORITY.id });
-    }
-    return out;
+    return out.concat(alphanumeric);
   },
 };
 
@@ -563,23 +570,89 @@ const HONORIFIC_RE = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:${HONORIFIC})[ \t]+(?<name>${TITLED_WORD}(?:[ \t]+${TITLED_PART}){0,2})`,
   'gud',
 );
+// Card codes are numeric. Confirmation codes can also mix letters and digits.
+const CARD_CODE = /(?<![\p{L}\p{N}])cv[vc]2?\b(?:[ \t]+(?:es|is))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4})(?![\p{L}\p{N}])/giud;
+const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3}[ \t]\d{3}|[a-z0-9]+(?:[-_/][a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
+const EXPIRY_RE = /(?<![\p{L}\p{N}])(?:expires|expiry(?: date)?|exp\.?|valid thr(?:u|ough)|vencimiento|caduca|caducidad)(?:[ \t]*:)?[ \t]*(?<value>(?:0[1-9]|1[0-2])\/(?:\d{4}|\d{2}))(?![\p{L}\p{N}/])/giud;
 const ID_LABEL = [
   String.raw`DNI`, String.raw`NIE`, String.raw`NIF`, String.raw`CIF`, String.raw`NSS`, String.raw`SSN(?:[ \t]+is\b)?`,
   String.raw`(?:social security|seguridad social)(?:[ \t]+(?:number|n[º°o]\.?|número))?`,
   String.raw`passport(?:[ \t]+(?:no\.?|number|#))?`, String.raw`pasaporte`,
   String.raw`(?:driver'?s?[ \t]+)?licen[cs]e(?:[ \t]+(?:no\.?|number|#))`, String.raw`carn[eé]t?[ \t]+de[ \t]+conducir`,
   String.raw`(?:tax|taxpayer|patient|member|customer|client|employee|policy|account)[ \t]+(?:id|no\.?|number|#)`,
-  String.raw`n[º°o]\.?[ \t]+de[ \t]+(?:cliente|socio|póliza|poliza|cuenta|afiliación|afiliacion|expediente|historia|siniestro)`,
-  String.raw`(?:número|numero)[ \t]+de[ \t]+(?:cliente|socio|póliza|poliza|cuenta|afiliación|afiliacion|expediente|historia|siniestro)`,
+  String.raw`n(?:[º°o]\.?|[uú]mero)[ \t]+de[ \t]+(?:cliente|socio|p[oó]liza|cuenta|afiliaci[oó]n|expediente|historia|siniestro)`,
   String.raw`póliza|poliza|N\.?H\.?C\.?|historia[ \t]+clínica|expediente|exp\.|siniestro|MRN`,
-  String.raw`(?:invoice|order|case|claim|ticket|ref\.?|referencia|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
+  String.raw`(?:invoice|order|case|claim|ticket|reference|ref\.?|referencia|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
 ].join('|');
 const LABELLED_ID_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})[ \t]*(?:n[º°o]\.?|#)?[ \t]*(?:[:.#]|-(?=[ \t]))?[ \t]*(?<value>[A-Za-z0-9](?:[A-Za-z0-9]|[ \-./](?=[A-Za-z0-9])){2,23})`,
+  String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})(?:[ \t]*(?:n[uú]mero|n[º°o]\.?|#))?(?:[ \t]*(?:[:.#=]|-(?=[ \t])))?[ \t]*(?<value>[A-Za-z0-9](?:[A-Za-z0-9]|[ _+:#·–\-./](?=[A-Za-z0-9])){2,23})`,
   'giud',
 );
 
 const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
+
+function securityCodes(text: string, out: Span[]): void {
+  for (const m of text.matchAll(CARD_CODE)) {
+    const [start, end] = m.indices!.groups!.value!;
+    out.push({ start, end, kind: 'id', priority: PRIORITY.labelledId });
+  }
+  for (const m of text.matchAll(CONFIRMATION_CODE)) {
+    const [start, end] = m.indices!.groups!.value!;
+    const value = m.groups!.value!;
+    const digits = value.match(/\d/g)?.length ?? 0;
+    if (digits < 2 || value.length < 3 || (digits === 2 && value.length < 4)) continue;
+    if (/^(?:%|[ \t]+(?:minutes|minutos|hours|horas|palabras)\b)/i.test(text.slice(end, end + 16))) continue;
+    if (/^(?:19|20)\d{2}$/.test(value) && /^confirmaci[oó]n[ \t]+\d/i.test(m[0])) continue;
+    out.push({ start, end, kind: 'id', priority: PRIORITY.labelledId });
+  }
+  for (const m of text.matchAll(EXPIRY_RE)) {
+    // A standalone "expires" can introduce a month/day, as in an offer.
+    if (/^(?:expires|caduca|exp\.?\b)/i.test(m[0]) && !/\b(?:card|tarjeta|cv[vc]2?)\b/i.test(text.slice(Math.max(0, m.index - 80), m.index))) continue;
+    const [start, end] = m.indices!.groups!.value!;
+    out.push({ start, end, kind: 'id', priority: PRIORITY.labelledId });
+  }
+}
+
+function labelledIds(text: string, out: Span[]): void {
+  const re = new RegExp(LABELLED_ID_RE.source, LABELLED_ID_RE.flags);
+  const tokenTail = /(?:[A-Za-z0-9]|[_+:#·–\-./](?=[A-Za-z0-9]))*/y;
+  let fewDigitsUntil = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const [s, windowEnd] = m.indices!.groups!.value as [number, number];
+    // Later matches wholly inside a range with fewer than three digits cannot be ids.
+    // Keep the regex bounded so retries at nested labels do not rescan a long suffix.
+    if (windowEnd <= fewDigitsUntil) {
+      re.lastIndex = s;
+      continue;
+    }
+    tokenTail.lastIndex = windowEnd;
+    const e = windowEnd + (tokenTail.exec(text)?.[0].length ?? 0);
+    const value = text.slice(s, e);
+    if ((value.match(/\d/g) ?? []).length < 3) {
+      fewDigitsUntil = e;
+      re.lastIndex = s;
+      continue;
+    }
+    // A value has digits: "DNI 12345678" yes, "DNI del titular" no. Words after a short number stay out.
+    const groups: string[] = [];
+    for (const token of value.split(' ')) {
+      if (!/\d/.test(token) || /^cv[vc]2\b/i.test(token)) break;
+      groups.push(token);
+    }
+    const raw = groups.join(' ');
+    const extension = FILE_EXTENSION.exec(raw);
+    const tail = extension ? raw.slice(0, extension.index) : raw;
+    if ((tail.match(/\d/g) ?? []).length < 3) {
+      // "Historia clínica NHC: 4512": the value may start with the next label.
+      re.lastIndex = s;
+      continue;
+    }
+    // A date followed immediately by a serial is one labeled reference.
+    const priority = DATED_REFERENCE.test(tail) ? PRIORITY.labelledReference : PRIORITY.labelledId;
+    out.push({ start: s, end: s + tail.length, kind: 'id', priority });
+    re.lastIndex = s + tail.length;
+  }
+}
 
 export const contextDetector: Detector = {
   name: 'context',
@@ -593,42 +666,13 @@ export const contextDetector: Detector = {
       if (name.split(/\s+/).every((w) => PARTICLES.has(w.toLowerCase()))) continue;
       out.push({ start: s, end: s + name.length, kind: 'person', priority: PRIORITY.honorific });
     }
+    securityCodes(text, out);
     for (const m of text.matchAll(LOGIN_CUE)) {
       const [start, end] = m.indices!.groups!.value!;
       const value = text.slice(start, end);
       if (value.length >= 3 && !notName(value)) out.push({ start, end, kind: 'id', priority: PRIORITY.labelledId });
     }
-    const re = new RegExp(LABELLED_ID_RE.source, LABELLED_ID_RE.flags);
-    const tokenTail = /(?:[A-Za-z0-9]|[\-./](?=[A-Za-z0-9]))*/y;
-    let fewDigitsUntil = 0;
-    for (let m = re.exec(text); m; m = re.exec(text)) {
-      const [s, windowEnd] = m.indices!.groups!.value as [number, number];
-      // Later matches wholly inside a range with fewer than three digits cannot be ids.
-      // Keep the regex bounded so retries at nested labels do not rescan a long suffix.
-      if (windowEnd <= fewDigitsUntil) {
-        re.lastIndex = s;
-        continue;
-      }
-      tokenTail.lastIndex = windowEnd;
-      const e = windowEnd + (tokenTail.exec(text)?.[0].length ?? 0);
-      const value = text.slice(s, e);
-      if ((value.match(/\d/g) ?? []).length < 3) {
-        fewDigitsUntil = e;
-        re.lastIndex = s;
-        continue;
-      }
-      // A value has digits: "DNI 12345678" yes, "DNI del titular" no. Words after a short number stay out.
-      const tail = /^(\S*\d\S*(?:[ ](?=\S*\d)\S+)*)/.exec(value)?.[1] ?? '';
-      if ((tail.match(/\d/g) ?? []).length < 3) {
-        // "Historia clínica NHC: 4512": the value may start with the next label.
-        re.lastIndex = s;
-        continue;
-      }
-      // A date followed immediately by a serial is one labeled reference.
-      const priority = /^\d{4}-\d{2}-\d{2}[/-]\d{3,}$/.test(tail) ? PRIORITY.labelledReference : PRIORITY.labelledId;
-      out.push({ start: s, end: s + tail.length, kind: 'id', priority });
-      re.lastIndex = e;
-    }
+    labelledIds(text, out);
     return out;
   },
 };
@@ -671,6 +715,41 @@ const CUE_RUN_RE = new RegExp(cueRun(4), 'gu');
 const TITLE_FIRST = new RegExp(String.raw`^(?:${HONORIFIC})(?![\p{L}])`, 'u');
 /** Quote markers and indentation before the text of a line. */
 const LINE_LEAD = /^[ \t]*(?:>[ \t]*)*/;
+
+// Location labels stand on their own. A preposition also needs a date after the town.
+const LOCATION_FIELDS = phrases('City\nTown\nOffice\nLocation\nCiudad\nLocalidad\nUbicación\nUbicacion');
+const LOCATION_CUES = phrases('Oficina de\nOficina tributaria de\nRevenue office of\nTax office of\nAyuntamiento de\nLocated in\nEstamos en\nShips to\nClinic in\nObra en\nObra de');
+const LOCALITY_RE = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:(?:${LOCATION_FIELDS})[ \t]*:|${LOCATION_CUES}|(?<weak>${phrases('In\nFrom\nEn\nDesde')}))[ \t]+(?<town>${cueRun(4)})(?![\p{L}\p{N}])`,
+  'gdu',
+);
+
+function localities(text: string, spans: Span[]): Span[] {
+  const out: Span[] = [];
+  const dated = /[ \t]+(?:on|el)[ \t]+/iy;
+  let dates: Set<number> | undefined;
+  for (const m of text.matchAll(LOCALITY_RE)) {
+    const [start, end] = m.indices!.groups!.town!;
+    if (m.groups!.weak) {
+      const context = text.slice(Math.max(0, m.index - 120), m.index);
+      if (!/\b(?:meeting|conference|event|workshop|course|seminar|open day|sign-in|login|request|reunión|jornada|congreso|taller|evento|curso|sesión|solicitud)\b/iu.test(context)) continue;
+      dated.lastIndex = end;
+      if (!dated.test(text)) continue;
+      dates ??= new Set(spans.filter((s) => s.kind === 'date').map((s) => s.start));
+      if (!dates.has(dated.lastIndex)) continue;
+    }
+    const town = m.groups!.town!;
+    if (personRun(town) && !/\b(?:remote|remotely|online|virtual|main|closed|open|headquarters|legal|finance|marketing|room|suite|required|office|recursos)\b/iu.test(town)) {
+      out.push({ start, end, kind: 'place', priority: PRIORITY.mention });
+    }
+  }
+  return out;
+}
+
+const RECIPIENT_RE = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:(?:${anyCase('emitid')}|${anyCase('expedid')})[aoAO][sS]?[ \t]+[aA](?:[ \t]+(?:${anyCase('favor de')}|${anyCase('nombre de')}))?|${anyCase('issued to')})(?:[ \t]*:[ \t]*|[ \t]+)(?<name>${cueRun(4)}(?:[ \t]+(?:y|and)[ \t]+${cueRun(4)}){0,3})(?![\p{L}\p{N}])`,
+  'gdu',
+);
 
 const GREETING_RE = new RegExp(
   String.raw`^(?:${phrases(`
@@ -887,6 +966,11 @@ export const cueDetector: Detector = {
       const kind = namedKind(run);
       if (kind) add(start, run, kind);
     };
+    for (const m of text.matchAll(RECIPIENT_RE)) {
+      for (const name of m.groups!.name!.matchAll(CUE_RUN_RE)) {
+        if (/\s/.test(name[0]) && !TITLE_FIRST.test(name[0]) && !/\b(?:resources|citizens|departments?|recursos|ciudadanos)\b/i.test(name[0])) named(m.indices!.groups!.name![0] + name.index, name[0]);
+      }
+    }
     const lines = lineSpans(text);
     lines.forEach((line, i) => {
       const c = line.content;
@@ -1318,7 +1402,7 @@ function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
       const folded = foldLookalikes(f);
       return textual ? skeleton(folded).text : stripInvisible(folded).normalize('NFC');
     });
-  const find = lazy(() => alternativesMatcher(values.map((v) => (v ? edged(v, spacedAtoms(v)) : [])), '', '', textual ? 'u' : 'iu'));
+  const find = lazy(() => alternativesMatcher(values.map((v) => (v ? edged(v, spacedAtoms(v), k.kind === 'id') : [])), '', '', textual ? 'u' : 'iu'));
   const exact = stopWordValue(k.value) ? k.value : undefined;
   // `spacedAtoms` matches every character but whitespace as written, so each match holds every
   // run of the value without whitespace. With `iu`, only its runs of ASCII are compared, in lower case.
@@ -1388,7 +1472,10 @@ function knownMatcher(known: KnownValue[], filtered: boolean, carried = false): 
         } else {
           for (const [start, end] of c.find()(text)) {
             if (c.exact !== undefined && !writtenAs(text.slice(start, end), c.exact)) continue;
-            out.push(span(c, start, end));
+            if (carried && c.kind === 'id' && SHORT_NUMBER.test(text.slice(start, end)) && numberPart(text, start, end)) continue;
+            const hit = span(c, start, end);
+            if (c.kind === 'id' && DATED_REFERENCE.test(text.slice(start, end))) hit.priority = PRIORITY.labelledReference;
+            out.push(hit);
           }
         }
       }
@@ -1631,6 +1718,44 @@ function foundHere(spans: Span[], length: number): Span[] {
   });
 }
 
+const SHORT_NUMBER = /^(?:\d{1,4}|\d{2}\/\d{2,4})$/;
+
+/** A repeated number must not be a piece of a decimal, percentage, version or longer number. */
+function numberPart(text: string, start: number, end: number): boolean {
+  return /\d[.,/ -]$/.test(text.slice(Math.max(0, start - 2), start)) || /^(?:%|[.,/ -]\d)/.test(text.slice(end, end + 2));
+}
+
+// Search all labelled references once per text, including copies in filenames.
+// Repeating a year or part of a decimal would redact unrelated numbers.
+function repeatedIds(texts: string[], spans: Span[][]): (text: string) => Span[] {
+  const values = new Set<string>();
+  spans.forEach((list, i) => {
+    for (const span of list) {
+      if (span.kind !== 'id' || (span.priority !== PRIORITY.labelledId && span.priority !== PRIORITY.labelledReference)) continue;
+      const value = texts[i]!.slice(span.start, span.end);
+      if (/\d/.test(value) && !SHORT_NUMBER.test(value)) values.add(value.toLowerCase());
+    }
+  });
+  if (!values.size) return () => [];
+  const ids = [...values];
+  const find = literalLongest(ids, (i, start, text) => {
+    const end = start + ids[i]!.length;
+    return !/[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, start - 2), start))
+      && !/^[\p{L}\p{N}]/u.test(text.slice(end, end + 2)) && !numberPart(text, start, end);
+  });
+  return (text) => {
+    const ends = find(text.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+    const copies: Span[] = [];
+    for (let start = 0; start < ends.length; start++) {
+      const end = ends[start]!;
+      if (end <= start) continue;
+      const priority = DATED_REFERENCE.test(text.slice(start, end)) ? PRIORITY.labelledReference : PRIORITY.mention;
+      copies.push({ start, end, kind: 'id', priority });
+    }
+    return copies;
+  };
+}
+
 /**
  * The spans `blind` replaces in each text of one call: every detector, overlaps
  * resolved, then bare hosts, the names private addresses give away (see
@@ -1645,6 +1770,7 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
       if ((s.kind === 'amount' || s.kind === 'date') && !s.meta) return false;
       return s.start >= 0 && s.end <= t.length;
     });
+    for (const place of localities(t, raw)) raw.push(place);
     return resolveSpans(foundHere(raw, t.length));
   }), ctx);
   const addressed = addressNames(texts, detected, ctx);
@@ -1682,12 +1808,14 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
   })))]
     .filter((o) => o.length >= 4 && (/\p{Lu}/u.test(o) || UNCASED_ORG.test(o)));
   const uncasedOrgs = knownDetector(orgs.filter((value) => UNCASED_ORG.test(value)).map((value) => ({ kind: 'org', value })));
+  const references = repeatedIds(texts, firstPass);
   const found = firstPass.map((spans, ti) => {
     const text = texts[ti] as string;
     const named = bareMentions(text, tokens, spans, PRIORITY.mention);
     const people = [...named, ...bareMentions(text, parts, [...spans, ...named], PRIORITY.mention, true)];
     const echoed = uncasedOrgs.detect(text, ctx).map((span) => ({ ...span, priority: PRIORITY.mention }));
-    return resolveSpans([...spans, ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention), ...echoed]);
+    const copies = references(text);
+    return resolveSpans([...spans, ...copies, ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention), ...echoed]);
   });
   // A two-letter part in lower case ("li" of "Li Na") is the name too, unless the
   // language of the text there writes it as a word ("al" in "Fue al banco").

@@ -78,12 +78,18 @@ const STREET_WORD = String.raw`(?:${WORD}|\d{1,3}(?:st|nd|rd|th))`;
  */
 const EN_STREET = String.raw`(?<![\p{L}\p{N}.,$€£¥%/])(?:${UNIT},?${SP})?\d{1,6}[A-Za-z]?(?:[-/]\d{1,4}[A-Za-z]?)?${SP}(?:${DIRECTION}${SP})?(?:${STREET_WORD}${SP}){1,4}${EN_SUFFIX}\.?(?:${SP}${DIRECTION})?(?![\p{L}\p{N}])(?:,?${SP}${UNIT})?`;
 
-const ES_FLOOR = String.raw`(?:\d{1,2}[º°ªo]|${ci('planta')}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
+const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${ci('planta')}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
+const ES_GAP = `(?:${OPT_SP},${OPT_SP}|${SP})`;
+const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}\d{1,3})(?![\p{L}\p{N}])`;
+const ES_UNIT = String.raw`(?:${ES_FLOOR}(?:${ES_GAP}?${ES_DOOR})?|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}${SP}\d{1,3})(?![\p{L}\p{N}])`;
+const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
+const ES_NAME = String.raw`(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}`;
+const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NAME}|${GRAN_VIA}(?:${SP}${ES_NAME}|(?!${SP}(?:19|20)\d{2}\b)))`;
 /**
  * A Spanish street line: a street type, its name, maybe `nº`, the number, and maybe a
  * floor and door (`Calle de los Tilos Altos 14, 3º B`, `C/ Mayor 3`, `calle del Olmo, 14`).
  */
-const ES_STREET = String.raw`(?<![\p{L}\p{N}])(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])(?:${OPT_SP},?${OPT_SP}${ES_FLOOR}|${SP}\d{1,2}-[A-Za-z](?![\p{L}\p{N}]))?`;
+const ES_STREET = String.raw`(?<![\p{L}\p{N}])${ES_ROAD}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])(?:${ES_GAP}(?<unit>${ES_UNIT}))?`;
 
 /** A box number in place of a street. */
 const BOX = String.raw`(?:P\.?[ \t]?O\.?${SP}${ci('Box')}|${ci('Apartado')}(?:${SP}${ci('de')}${SP}${ci('correos')})?)${SP}\d{1,6}(?![\p{L}\p{N}])`;
@@ -105,9 +111,9 @@ const LOCALITY_PIECES: RegExp[] = [
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
-/** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone needs a comma before it. */
-function localityEnd(text: string, at: number): number {
-  let end = at;
+/** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
+function localityEnd(text: string, street: RegExpMatchArray): number {
+  let end = street.index! + street[0].length;
   for (let pieces = 0; pieces < 4; pieces++) {
     PIECE_GAP.lastIndex = end;
     const gap = PIECE_GAP.exec(text);
@@ -122,10 +128,10 @@ function localityEnd(text: string, at: number): number {
         break;
       }
     }
-    if (next < 0 && gap[0].startsWith(',')) {
+    if (next < 0 && (gap[0].startsWith(',') || (pieces === 0 && street.groups?.unit))) {
       TOWN_PIECE.lastIndex = from;
       const m = TOWN_PIECE.exec(text);
-      if (m && !COUNTRY_RE.test(m[0])) next = from + m[0].length;
+      if (m && !COUNTRY_RE.test(m[0]) && !/^(?:Gracias|Saludos|Please|Thanks)\b/i.test(m[0])) next = from + m[0].length;
     }
     if (next < 0) break;
     end = next;
@@ -206,7 +212,7 @@ function streetLine(content: string): number {
   STREET_RE.lastIndex = 0;
   const m = STREET_RE.exec(content);
   if (!m || m.index !== 0) return -1;
-  const end = localityEnd(content, m[0].length);
+  const end = localityEnd(content, m);
   return bare(content).length <= end ? bare(content).length : -1;
 }
 
@@ -266,7 +272,7 @@ export function detectAddresses(text: string): AddressSpans {
       const inline = STREET_RE.exec(l.content);
       if (inline && inline.index === from) {
         if (named) recipients.push([l.at, l.at + (named[1] as string).length]);
-        const end = localityEnd(l.content, from + inline[0].length);
+        const end = localityEnd(l.content, inline);
         add(l.at + from, l.at + end);
         street = true;
         // An address that ends its line goes on below (`Ship to: ..., 4417 Larkspur Hollow Rd` then the locality);
@@ -303,7 +309,7 @@ export function detectAddresses(text: string): AddressSpans {
   const ends = all.map((l) => l.at + bare(l.content).length);
   let k = 0;
   for (const m of text.matchAll(STREET_RE)) {
-    const end = localityEnd(text, m.index + m[0].length);
+    const end = localityEnd(text, m);
     add(m.index, end);
     while (k < all.length && (all[k] as Line).start <= end) k++;
     // Only a street that ends its line has a locality on the lines below.
@@ -327,7 +333,7 @@ export function detectAddresses(text: string): AddressSpans {
 }
 
 const KEEP_WORDS: ReadonlySet<string> = new Set(
-  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'planta', 'bajo', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
+  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'planta', 'puerta', 'ático', 'atico', 'bajo', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
     .map((w) => w.toLowerCase()),
 );
 
@@ -347,6 +353,11 @@ export function addressPieces(value: string): AddressPiece[] {
     if (last && last.kind === kind && kind !== 'code') last.text += text;
     else out.push({ kind, text });
   };
+  const avenue = /^Gran[ \t]+V[ií]a(?=[ \t]+\p{L})/iu.exec(value);
+  if (avenue) {
+    push('keep', avenue[0]);
+    value = value.slice(avenue[0].length);
+  }
   const tokens = value.match(/[\p{L}\p{M}\p{N}'’º°ª]+|[^\p{L}\p{M}\p{N}'’º°ª]+/gu) ?? [];
   tokens.forEach((t, i) => {
     if (!/[\p{L}\p{N}]/u.test(t)) {

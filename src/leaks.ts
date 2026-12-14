@@ -97,7 +97,7 @@ function flexValue(value: string, known: boolean): { chars: string; colon: boole
   return chars.length < (known ? 2 : 6) ? null : { chars, colon: value.includes(':') };
 }
 
-const flexSep = (colon: boolean): string => (colon ? String.raw`[\s.\-():]*` : String.raw`[\s.\-()]*`);
+const flexSep = (colon: boolean): string => String.raw`[\s./_+·#–\-()\u200b-\u200f${colon ? ':' : ''}]*`;
 
 function overlaps(s: number, e: number, ranges: Array<[number, number]>): boolean {
   return ranges.some(([a, b]) => s < b && a < e);
