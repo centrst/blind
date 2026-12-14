@@ -204,13 +204,16 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   // The caller's entries come first, so `checkKnown` throws with the same index here as it would in `knownDetector`.
   const unenforced = checkKnown(opts.known ?? []);
   const given: KnownValue[] = [...(opts.known ?? [])];
-  const carried: KnownValue[] = [];
+  const carried: (KnownValue & { locality?: true })[] = [];
+  const localities = new Set<string>();
   for (const p of prev?.pairs ?? []) {
     const kind = CARRIED[p.kind];
     // A kept kind's value from an earlier pair (a host of a replaced address) stays as written, so it is not looked for.
     // Nor is a value blind could write a pair for and cannot look for: the one letter of a name given with an
     // initial, what a caller's detector marked. Refused like a caller's entry, it would end the conversation.
-    if (kind && !keep.has(p.kind) && !(kind === 'domain' && isAllowedHost(p.real)) && !knownFault({ kind, value: p.real })) carried.push({ kind, value: p.real });
+    if (kind && !keep.has(p.kind) && !(kind === 'domain' && isAllowedHost(p.real)) && !knownFault({ kind, value: p.real })) {
+      carried.push(p.locality ? { kind, value: p.real, locality: true } : { kind, value: p.real });
+    }
   }
   const known: KnownValue[] = [...given, ...carried];
   const ctx: DetectContext = { dateOrder, isAllowedHost, known };
@@ -375,6 +378,8 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     } else if (k.kind === 'org') {
       knownOriginals.push({ kind: 'org', value: k.value.trim(), cased: true });
       knownOriginals.push({ kind: 'org', value: k.value.replace(ORG_SUFFIX, '').trim(), cased: true });
+    } else if (k.locality) {
+      knownOriginals.push({ kind: 'place', value: k.value, cased: true });
     } else {
       knownOriginals.push({ kind: k.kind, value: k.value.trim(), known: true, carried: true });
     }
@@ -437,6 +442,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
         case 'place':
           // In random mode an address becomes a town with no shape kept, as every random value does.
           out = make(() => sur.place(real, orig, around, mode === 'random'));
+          if (span.meta === LOCALITY) localities.add(orig);
           addOriginal('place', real, span.meta === LOCALITY);
           break;
         case 'domain':
@@ -728,7 +734,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     const k = `${p.kind}|${p.real}|${p.fake}`;
     if (seenPair.has(k)) continue;
     seenPair.add(k);
-    pairs.push(p);
+    pairs.push(p.kind === 'place' && localities.has(p.real) ? { ...p, locality: true } : p);
   }
 
   const mapping: Mapping = { version: 1, seed, replaceWith: mode, factor, dayShift, dateOrder, refYear, pairs, ...(literals.length ? { literals } : {}), ...(keepList.length ? { keep: keepList } : {}) };

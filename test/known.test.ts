@@ -1178,3 +1178,10 @@ it.each(['2027/53412', 'QV_5719', 'AB-53.19', 'YX+4321', 'GV#5812', 'TY–8427']
   const input = leakInput([`file_${value}_copy.pdf`], [{ kind: 'id', value, known: true }]);
   expect(checkLeaks(input).hits).toEqual([{ kind: 'id', textIndex: 0, offset: 5 }]);
 });
+
+it('C2: the leak index checks the whole value after a shared prefix and ignores separator changes', () => {
+  const prefix = 'QX'.repeat(18);
+  const ids = ['731', '732', '733'].map((suffix) => ({ kind: 'id' as const, value: prefix + suffix, known: true }));
+  const outputs = ['At ' + 'qx_'.repeat(18) + '7/3-2.', 'At ' + prefix + '734.'];
+  expect(checkLeaks(leakInput(outputs, ids)).hits).toEqual([{ kind: 'id', textIndex: 0, offset: 3 }]);
+});

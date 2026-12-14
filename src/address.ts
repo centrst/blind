@@ -103,7 +103,8 @@ const LOCALITY_PIECES: RegExp[] = [
   new RegExp(`${TOWN},?${SP}(?:${US_REGION}${SP}${US_ZIP}|${REGION}${SP}${CA_POST})(?![\\p{L}\\p{N}])`, 'uy'),
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
-  // 52990 Torrebruna
+  // The town and five-digit postcode can appear in either order.
+  new RegExp(`${TOWN},?${SP}\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
   new RegExp(`\\d{5}${SP}${TOWN}`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
   new RegExp(`(?:${US_REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),

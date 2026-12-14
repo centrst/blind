@@ -4,7 +4,7 @@ import { dateKey, detectDates } from './dates.js';
 import { lowerCased, numberPart, oneLetterPart, SHORT_NUMBER, shortNamePart, stopWordValue, twoLetterStop, writtenAs } from './detect.js';
 import { foldLookalikes, skeleton } from './fold.js';
 import { TextLanguage } from './language.js';
-import { literalIndex, literalLongest } from './literal-index.js';
+import { literalIndex, literalLongest, literalPresence } from './literal-index.js';
 import { alternativesMatcher, flexAtoms, literalAtoms } from './match.js';
 import { gluedPrefixBefore, unspaced, wordEdges } from './script.js';
 import type { DateOrder, Kind, LeakHit, LeakReport, UnenforcedKnown } from './types.js';
@@ -149,14 +149,15 @@ interface FlexValue {
   kind: Kind;
   chars: string;
   colon: boolean;
-  match: Matcher;
-  carriedNumber: string | undefined;
+  match?: Matcher;
+  carriedNumbers: Set<string> | undefined;
 }
 
 /** `o` is one more original under the rule `w`: the rule takes the widest of what its originals ask for. */
 function widen(w: WordValue | FlexValue, o: Original): void {
   if (w.rule === 'flex') {
-    if (!o.carried) w.carriedNumber = undefined;
+    if (o.carried && SHORT_NUMBER.test(o.value)) w.carriedNumbers?.add(o.value);
+    else w.carriedNumbers = undefined;
     return;
   }
   if (o.lowerCase) w.lowerCase = true;
@@ -195,9 +196,8 @@ function prepare(all: Original[], deny: string[]): Prepared {
           seen.set(k, same);
           continue;
         }
-        const match = alternativesMatcher([flexAtoms([...f.chars], flexSep(f.colon))], '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
-        const carriedNumber = o.carried && o.kind === 'id' && SHORT_NUMBER.test(o.value) ? o.value : undefined;
-        const v: FlexValue = { rule: 'flex', kind: o.kind, ...f, match, carriedNumber };
+        const carriedNumbers = o.carried && o.kind === 'id' && SHORT_NUMBER.test(o.value) ? new Set([o.value]) : undefined;
+        const v: FlexValue = { rule: 'flex', kind: o.kind, ...f, carriedNumbers };
         seen.set(k, v);
         rules.set(rule, v);
         out.values.push(v);
@@ -281,7 +281,10 @@ export function hostFinder(hosts: Iterable<string>): (text: string) => Array<[nu
 function scan(input: LeakInput, prep: Prepared): LeakReport {
   const hits: LeakHit[] = [];
   const findWords = literalIndex(prep.values.map((w) => w.rule === 'word' ? w.n : ''));
-  const flexible = prep.values.flatMap((w, index) => w.rule === 'flex' ? [{ index, match: w.match, carriedNumber: w.carriedNumber }] : []);
+  // Every flexible match also occurs with separators removed. Check those
+  // keys in one pass so thousands of absent ids don't each scan the output.
+  const keys = prep.values.map((w) => w.rule === 'flex' ? w.chars.slice(0, 32).toLowerCase() : '');
+  const possible = keys.some(Boolean) ? literalPresence(keys) : undefined;
   // The language of each output with the engine's own text blanked, as detection read the input.
   let lang: TextLanguage | undefined;
   const language = (): TextLanguage => (lang ??= new TextLanguage(input.outputs, input.replaced.map((rs) => rs.map(([start, end]) => ({ start, end })))));
@@ -306,11 +309,14 @@ function scan(input: LeakInput, prep: Prepared): LeakReport {
     };
 
     const matches = findWords(hay);
-    for (const { index, match, carriedNumber } of flexible) {
+    for (const index of possible?.(out.replace(/[^A-Za-z0-9]/g, '').toLowerCase()) ?? []) {
+      const w = prep.values[index] as FlexValue;
+      const { chars, colon, carriedNumbers } = w;
+      w.match ??= alternativesMatcher([flexAtoms([...chars], flexSep(colon))], '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
       // As in detection, a carried short code is literal. A version
       // such as 4.8.2 is not another copy of 482.
-      const offsets = match(out).filter(([a, b]) => !carriedNumber ||
-        (out.slice(a, b) === carriedNumber && !numberPart(out, a, b))).map(([offset]) => offset);
+      const offsets = w.match(out).filter(([a, b]) => !carriedNumbers ||
+        (carriedNumbers.has(out.slice(a, b)) && !numberPart(out, a, b))).map(([offset]) => offset);
       if (offsets.length) matches.set(index, offsets);
     }
     // Keep the report's original rule order, then occurrence order within each rule.

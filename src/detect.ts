@@ -602,8 +602,9 @@ const LABELLED_ID_RE = new RegExp(
 // Stop at the extension during the scan. Reading past it and then restarting at
 // each attachment makes a chain of filenames cost its length squared.
 const FIELD_START = new RegExp(String.raw`(?:${ID_LABEL}:|cv[vc]2?\b)`, 'iuy');
-const DIGIT_GROUP = /\d{1,6}[a-z]?(?![\p{L}\p{N}]|[./-]\d)/iuy;
-const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[_+:#·–\-./][a-z0-9]+)*`, 'iuy');
+const ID_WINDOW = 24;
+const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?![a-z][a-z0-9]*:))[a-z0-9]+)*`, 'iuy');
+const ID_GROUP = new RegExp(String.raw`(?!cv[vc]2\b)[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[-./][a-z0-9]+)*(?![\p{L}\p{N}:])`, 'iuy');
 
 const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
 
@@ -635,7 +636,7 @@ function fileReference(raw: string, digits: number): string {
   if (dated) return dated[0];
   let cut = raw.length;
   for (const part of raw.split('_').reverse()) {
-    if (!/^[a-z]+\d?$/i.test(part)) break;
+    if (!/^[a-z]+\d?(?:-[a-z0-9]+)*$/i.test(part)) break;
     digits -= part.match(/\d/g)?.length ?? 0;
     if (digits < 3) break;
     cut -= part.length + 1;
@@ -656,17 +657,19 @@ function labelledIds(text: string, out: Span[]): void {
     if (!token) continue;
     readUntil = start + token.length;
     let end = readUntil;
-    // Only numeric groups extend a token across a space ("123 45 6789").
-    // A neighbouring date or "Tel:..." starts a different field.
-    if (/^\d+$/.test(token)) {
-      while (text[end] === ' ' && end + 1 < start + 24) {
-        DIGIT_GROUP.lastIndex = end + 1;
-        if (!DIGIT_GROUP.test(text)) break;
-        end = DIGIT_GROUP.lastIndex;
-      }
+    let digits = token.match(/\d/g)?.length ?? 0;
+    if (!digits) continue;
+    // Allow spaced groups ("AB12 3456", "123 45 6789") without absorbing
+    // adjacent labels, dates or a copy count after a structured reference.
+    while (text[end] === ' ' && end + 1 < start + ID_WINDOW && !DATED_REFERENCE.test(token)) {
+      ID_GROUP.lastIndex = end + 1;
+      const group = ID_GROUP.exec(text)?.[0];
+      if (!group || !/\d/.test(group)) break;
+      if (digits >= 3 && /^ (?:copies|copias|times|veces)\b/i.test(text.slice(ID_GROUP.lastIndex, ID_GROUP.lastIndex + 8))) break;
+      end = ID_GROUP.lastIndex;
+      digits += group.match(/\d/g)!.length;
     }
     const raw = text.slice(start, end);
-    const digits = raw.match(/\d/g)?.length ?? 0;
     if (digits < 3) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
     const value = file ? fileReference(raw, digits) : raw;
@@ -1388,7 +1391,7 @@ const longest = (pieces: string[]): string | null => pieces.reduce<string | null
  */
 function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
   const textual = k.kind === 'person' || k.kind === 'org' || k.kind === 'place';
-  const cased = carried && (k.kind === 'person' || k.kind === 'org');
+  const cased = carried && (k.kind === 'person' || k.kind === 'org' || (k.kind === 'place' && 'locality' in k && k.locality === true));
   const lazy = (make: () => (text: string) => Array<[number, number]>): (() => (text: string) => Array<[number, number]>) => {
     let m: ((text: string) => Array<[number, number]>) | undefined;
     return () => (m ??= make());
@@ -1442,7 +1445,7 @@ function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
 function knownMatcher(known: KnownValue[], filtered: boolean, carried = false): Detector {
   checkKnown(known);
   const entries = known.map((k) => knownEntry(k, carried));
-  const span = (c: KnownEntry, start: number, end: number): Span => ({ start, end, kind: c.kind, priority: PRIORITY.known, ...(c.cased ? { meta: CARRIED_NAME } : {}) });
+  const span = (c: KnownEntry, start: number, end: number): Span => ({ start, end, kind: c.kind, priority: PRIORITY.known, ...(c.cased ? { meta: c.kind === 'place' ? LOCALITY : CARRIED_NAME } : {}) });
   /** Per key space, each distinct key's entries and a finder over the distinct keys. */
   let index: Map<KeySpace, { owners: number[][]; find: (text: string) => Set<number> }> | undefined;
   const always = entries.flatMap((e, i) => (e.keys ? [] : [i]));
@@ -1736,7 +1739,7 @@ function foundHere(spans: Span[], length: number): Span[] {
   });
 }
 
-export const SHORT_NUMBER = /^(?:\d{1,4}|\d{2}\/\d{2,4})$/;
+export const SHORT_NUMBER = /^(?:\d{1,4}|(?:0[1-9]|1[0-2])\/(?:\d{2}|\d{4}))$/;
 
 /** A repeated number must not be a piece of a decimal, percentage, version or longer number. */
 export function numberPart(text: string, start: number, end: number): boolean {
@@ -1793,6 +1796,15 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
     const raw = [...detectors.flatMap((d) => d.detect(t, ctx)), ...(callerSpans?.(index) ?? [])].filter((s) => {
       if ((s.kind === 'amount' || s.kind === 'date') && !s.meta) return false;
       return s.start >= 0 && s.end <= t.length;
+    });
+    // A neighbouring date or amount can start like another id group.
+    // Offer each complete prefix too. The longest non-overlapping one wins.
+    raw.forEach((span) => {
+      if (span.kind !== 'id' || span.priority !== PRIORITY.labelledId) return;
+      const value = t.slice(span.start, Math.min(span.end, span.start + ID_WINDOW));
+      for (const space of value.matchAll(/ /g)) {
+        if ((value.slice(0, space.index).match(/\d/g)?.length ?? 0) >= 3) raw.push({ ...span, end: span.start + space.index });
+      }
     });
     return resolveSpans(foundHere(raw, t.length));
   }), ctx);

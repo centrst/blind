@@ -23,6 +23,14 @@ const documents = [
   'Tarjeta: ****4242\nCaduca: |04/29|',
   'Historia clínica NHC:|4512|',
   'Ref: |4 5 1 2|',
+  'Member ID: |AB12 3456|',
+  'Passport No. |QZ-17 842|',
+  'Policy number: |4512 AB12 9981|',
+  'Policy number: |A123 4567 89|',
+  'Póliza nº |77A 4512 9981|',
+  'Ref: |2027/59173|_copy-2.pdf',
+  '|Gran Vía 14, 3º, puerta 19, Valdoria 28471|',
+  '|Gran Vía 14, 3º, puerta 19, 28471 Valdoria|',
   'Ref: |AB1234_CD5678|_copy.pdf',
   'Factura_|2027-03-19_927|.pdf',
   '|Calle Brumalta 71, 3º B| Tel.',
@@ -314,7 +322,7 @@ it.each(['@', '%40'])('C21: the matching mailbox in a link still owns its fake w
   expect(unblind(result.texts[2]!, result.mapping).text).toBe(link);
 });
 
-it.each(['2027-03-19/927', 'AB1234_CD5678'])('C2: copy counts and filename fragments do not split %s', (value) => {
+it.each(['2027-03-19/927', 'AB1234_CD5678', '37/891'])('C2: copy counts and filename fragments do not split %s', (value) => {
   const texts = [`Ref: ${value} 2 copies`, `See ${value}.`, `file_${value}_copy.pdf`, `file_${value}-2.pdf`];
   for (const known of [[], [{ kind: 'id' as const, value }]]) {
     const result = blind(texts, { seed: '42', replaceWith: 'placeholder', known });
@@ -356,4 +364,43 @@ it('C2: a town is found again as a capitalised word, leaving other words alone',
   const result = blind(['Office: Clearing', sentence, 'Visit Clearing.'], { seed: '42', replaceWith: 'placeholder' });
   expect(result.texts).toEqual(['Office: [REDACTED_PLACE_1]', sentence, 'Visit [REDACTED_PLACE_1].']);
   expect(result.leaks.ok).toBe(true);
+});
+
+it('C2: a neighbouring field, date or price cannot displace the order number', () => {
+  const texts = ['Order:4512:Date:2027-03-19', 'Order:4512:CVV:482', 'Order 4512 19 March 2027', 'Invoice 4512 50 EUR'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual([
+    'Order:[REDACTED_ID_1]:Date:[REDACTED_DATE_1]', 'Order:[REDACTED_ID_1]:CVV:[REDACTED_ID_2]',
+    'Order [REDACTED_ID_1] [REDACTED_DATE_2]', 'Invoice [REDACTED_ID_1] [REDACTED_AMOUNT_1] EUR',
+  ]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C21: a slash reference before another number is still a reference', () => {
+  const first = blind(['Ref: 37/891'], { seed: '42', replaceWith: 'placeholder' });
+  const result = blind(['batch 37/891/2027'], { mapping: first.mapping });
+  expect(result.texts).toEqual(['batch [REDACTED_ID_1]/2027']);
+  expect(result.leaks.ok).toBe(true);
+});
+
+it('C21: a saved town still needs a capital, a listed place does not', () => {
+  const first = blind(['Office: Clearing'], { seed: '42', replaceWith: 'placeholder' });
+  const text = 'From the clearing, past the clearings. Visit Clearing.';
+  const result = blind([text], { mapping: JSON.parse(JSON.stringify(first.mapping)) });
+  expect(result.texts).toEqual(['From the clearing, past the clearings. Visit [REDACTED_PLACE_1].']);
+  expect(result.leaks.ok).toBe(true);
+  expect(unblind(result.texts[0]!, result.mapping).text).toBe(text);
+  const known = blind(['Clearing'], { seed: '42', replaceWith: 'placeholder', known: [{ kind: 'place', value: 'Clearing' }] });
+  expect(blind(['the clearing'], { mapping: known.mapping }).texts).toEqual(['the [REDACTED_PLACE_2]']);
+});
+
+it('C21: carried codes with the same digits keep both literal leak rules in either order', () => {
+  const fields = ['Ref: 0429', 'Expiry date: 04/29'];
+  for (const texts of [fields, [...fields].reverse()]) {
+    const first = blind(texts, { seed: '42' });
+    const links = ['See https://public.example/path/04/29', 'See https://public.example/path/0429'];
+    const result = blind(links, { mapping: first.mapping, allowDomains: ['public.example'] });
+    expect(result.leaks.hits).toEqual([{ kind: 'id', textIndex: 0, offset: 32 }, { kind: 'id', textIndex: 1, offset: 32 }]);
+  }
 });
