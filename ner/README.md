@@ -2,12 +2,12 @@
 
 An optional multilingual NER detector for `@centrst/blind`. It finds people, organizations and places that the pattern detectors cannot, using GLiNER (`gliner_multi-v2.1`) on ONNX Runtime, in process. Inference is fully local. The only network use is the one-time model download, which is a separate command.
 
-Version `0.1.0` works with core `@centrst/blind` `0.4.x`. The core library stays at zero runtime dependencies. Maintainers publish this package separately, as [RELEASING.md](https://github.com/centrst/blind/blob/main/RELEASING.md#the-ner-package) describes.
+Version `0.1.0` works with core `@centrst/blind` `0.7.x`. The core library stays at zero runtime dependencies. Maintainers publish this package separately, as [RELEASING.md](https://github.com/centrst/blind/blob/main/RELEASING.md#the-ner-package) describes.
 
 ## Install
 
 ```sh
-npm install @centrst/blind@^0.4.0 @centrst/blind-ner@0.1.0
+npm install @centrst/blind@^0.7.0 @centrst/blind-ner@0.1.0
 npx blind-ner-download ./models/gliner_multi-v2.1   # 1.1 GB, pinned revision, SHA-256 checked, once
 ```
 
@@ -24,11 +24,19 @@ import { GlinerModel, blindWithNer } from '@centrst/blind-ner';
 import { unblind } from '@centrst/blind';
 
 const model = await GlinerModel.load('./models/gliner_multi-v2.1');
-const res = await blindWithNer(model, [email], { known, seed });
-const back = unblind(answer, res.mapping).text;
+const texts = ['Please ask Elira Vensall about the delivery.'];
+const result = await blindWithNer(model, texts, {
+  known: [], seed: 'example', replaceWith: 'placeholder',
+  ner: { threshold: 0.3 },
+});
+const restored = result.texts.map(text => unblind(text, result.mapping).text);
 ```
 
-`blindWithNer` runs the model first, because `blind` finds spans synchronously and a model call is async, then calls `blind` with the detector in `detectors`. To keep control of the call, use `createNerDetector(model).prepare(texts)`, which returns a plain `Detector`.
+Load the model once and reuse it. Omit `replaceWith` for realistic fakes. Keep the mapping local. For a follow-up, pass `mapping: result.mapping` with the new texts and omit the seed and replacement mode.
+
+**Review the output before sharing it.** The default labels cover people, organizations and places. A street name can disappear while a house number, unit or postal code remains. Short confirmation codes, card security codes and invoice references can pass through unchanged. Supply values you know in `known` and check for sensitive fragments separately. A clean `leaks.ok` and an exact round trip can both occur when neither detector found a value.
+
+`blindWithNer` runs the model first, because `blind` finds spans synchronously and a model call is async, then calls `blind` with the detector in `detectors`. To keep control of the call, use `createNerDetector(model).prepare(texts)`, which returns a plain `Detector`. Pass it to `blind(texts, { detectors: [detector] })`. Prepare every new batch before calling the synchronous API. The prepared detector retains text, so discard it after use.
 
 Options: `threshold` (default 0.3), `labels` and `priority` (default 50, below every pattern detector and `known`). A later bare mention of a person already found, such as the first name alone after the full name, is replaced with the same person's fake, unless the text also writes that word in lower case, as with `Rose` beside `rose`: then it may be an ordinary word, and the bare mention stays as written. Pass such a name in `known` when it must go.
 

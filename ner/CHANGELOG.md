@@ -4,7 +4,7 @@ Changes to `@centrst/blind-ner`, written by hand in the pull request that sets e
 
 ## 0.1.0
 
-First release, built and tested against core `0.4.0`. The packed peer range is `^0.4.0`.
+First release, built and tested against core `0.7.0`. The packed peer range is `^0.7.0`.
 
 ### Added
 

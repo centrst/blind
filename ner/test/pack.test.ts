@@ -104,7 +104,7 @@ describe('C56: the packed NER tarball', () => {
     writeFileSync(
       join(app, 'check.mjs'),
       `import { blindWithNer, createNerDetector } from '@centrst/blind-ner';
-import { unblind } from '@centrst/blind';
+import { blind, unblind } from '@centrst/blind';
 const input = 'Yesterday Odalys Brennick wrote to Varnholt Ledgerworks about the Quillmere depot.';
 const names = { 'Odalys Brennick': 'person', 'Varnholt Ledgerworks': 'organization', Quillmere: 'location' };
 const backend = { async predict(text) {
@@ -116,7 +116,13 @@ const backend = { async predict(text) {
   return out.sort((a, b) => a.start - b.start);
 } };
 const r = await blindWithNer(backend, [input], { seed: 'pack' });
+const detector = await createNerDetector(backend).prepare([input]);
+const first = blind([input], { detectors: [detector], replaceWith: 'placeholder', known: [], seed: 'pack' });
+const next = await blindWithNer(backend, [input], { mapping: first.mapping });
 process.stdout.write(JSON.stringify({
+  placeholder: first.texts[0].includes('[REDACTED_PERSON_1]'),
+  stable: next.texts[0] === first.texts[0],
+  restored: unblind(next.texts[0], next.mapping).text === input,
   detector: typeof createNerDetector,
   left: Object.keys(names).filter((v) => r.texts[0].includes(v)),
   same: unblind(r.texts[0], r.mapping).text === input,
@@ -125,7 +131,7 @@ process.stdout.write(JSON.stringify({
 `,
     );
     const out = execFileSync(process.execPath, ['check.mjs'], { cwd: app, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    expect(JSON.parse(out)).toEqual({ detector: 'function', left: [], same: true, ok: true });
+    expect(JSON.parse(out)).toEqual({ detector: 'function', left: [], same: true, ok: true, placeholder: true, stable: true, restored: true });
   });
 
   it('C56: the download command ships executable, prints its usage without a directory, and the entry never loads it', () => {
