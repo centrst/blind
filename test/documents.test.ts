@@ -31,6 +31,9 @@ const documents = [
   'Order:|4512|:30%',
   'Order:|4512|:2 copies',
   'Ref: |AC.log.842|',
+  'Ref: |AC.log-842|',
+  'Order:|4512|:125 copies',
+  'Issued to |Nara Solene Brumalta Valdoria Quillon|.',
   '|Gran Vía 14, piso 3, puerta 19, CP 28471 Valdoria|',
   'Policy number: |4512 7781 9921| copies',
   'Ref: |4512 3456| 2 copies',
@@ -521,6 +524,10 @@ it('C21: a carried town cannot displace a newly identified person or company', (
 });
 
 it.each([
+  ['77 Palefinch Road, Brookhaven, OR 97399 2027-03-19', '[REDACTED_PLACE_1] [REDACTED_DATE_1]'],
+  ['Calle Brumalta 11, 3º, puerta 19 950 EUR', '[REDACTED_PLACE_1], puerta [REDACTED_AMOUNT_1] EUR'],
+  ['Calle Brumalta 11, 28471 Valdoria, Presupuesto 12500 EUR', '[REDACTED_PLACE_1], Presupuesto [REDACTED_AMOUNT_1] EUR'],
+  ['77 Palefinch Road, Brookhaven, OR 97399, Total 12500 USD', '[REDACTED_PLACE_1], Total [REDACTED_AMOUNT_1] USD'],
   ['Calle Brumalta 11, Presupuesto 12500 EUR', '[REDACTED_PLACE_1], Presupuesto [REDACTED_AMOUNT_1] EUR'],
   ['Calle Brumalta 11, piso 3 950 EUR', '[REDACTED_PLACE_1], piso [REDACTED_AMOUNT_1] EUR'],
   ['Calle Brumalta 11 B2 12/03/2027', '[REDACTED_PLACE_1] [REDACTED_DATE_1]'],
@@ -536,6 +543,12 @@ it.each([
 
 it.each([
   ['DNI: 12345678Z', ' 2027-03-19'],
+  ['DNI: 12345678Z', '.2027-03-19'],
+  ['DNI: 12345678Z', '.19/03/2027'],
+  ['NIF: 12345678Z', '-2026'],
+  ['Ref: 192.0.2.1', ':8080'],
+  ['Ref: 192.0.2.1', '/24'],
+  ['Ref: 781459837', '.2027-03-19'],
   ['DNI:12345678Z', ':2027-03-19'],
   ['Ref: 192.0.2.1', ' 2027-03-19'],
   ['Ref: 781 459 837', ' 50 EUR'],
@@ -547,6 +560,22 @@ it.each([
   expect(alone).not.toBe(field);
   expect(result.texts[0]!.startsWith(alone)).toBe(true);
   expect(result.texts[1]).toBe(alone);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C2: a filename extension inside a reference does not break its copies', () => {
+  const texts = ['Ref: AC.log-842', 'file_AC.log-842_copy.pdf'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(['Ref: [REDACTED_ID_1]', 'file_[REDACTED_ID_1]_copy.pdf']);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each([['EMITIDA A', 'Y'], ['ISSUED TO', 'AND']])('C2: %s keeps two capitalised recipients distinct', (label, join) => {
+  const texts = [`${label} MELINA VELORIA ${join} MARIA LOBERA.`];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual([`${label} [REDACTED_PERSON_1] ${join} [REDACTED_PERSON_2].`]);
   expect(result.leaks.ok).toBe(true);
   expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
 });

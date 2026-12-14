@@ -392,11 +392,18 @@ export const phoneDetector: Detector = {
     if (out.length === 0) return out;
     // Digits an amount holds are that amount: `650.000.000 €` and `850 000 000 EUR` are not phone numbers.
     const amounts = coverage(detectAmounts(text), text.length);
-    // A ZIP+4 code inside an address is its postal code, not a phone: `97399-1234` of `Brookhaven, OR 97399-1234`.
-    // Any other phone stays one, a phone line in a labelled address block included.
-    const zips = new Set(out.filter((s) => ZIP4.test(text.slice(s.start, s.end))));
+    // A ZIP+4 or a postcode beside the year of an ISO date can look
+    // like a nine-digit phone. Require an address covering the postcode.
+    const zips = new Map<Span, number>();
+    for (const span of out) {
+      const value = text.slice(span.start, span.end);
+      if (ZIP4.test(value)) zips.set(span, span.end);
+      else if (/^\d{5} \d{4}$/.test(value) && detectDates(text.slice(span.end - 4, span.end + 7), 'dmy').some((d) => d.start === 0)) {
+        zips.set(span, span.start + 5);
+      }
+    }
     const places = zips.size ? coverage(detectAddresses(text).places.map(([start, end]) => ({ start, end })), text.length) : undefined;
-    return out.filter((s) => !covered(amounts, s.start, s.end) && !(places && zips.has(s) && everyCovered(places, s.start, s.end)));
+    return out.filter((s) => !covered(amounts, s.start, s.end) && !(places && zips.has(s) && everyCovered(places, s.start, zips.get(s)!)));
   },
 };
 
@@ -404,7 +411,7 @@ export const phoneDetector: Detector = {
 const ID_DIGITS_RE = /(?<![\p{L}\p{N}])(?:(?:19|20)\d{2}\/\d{5,}|(?<!_)\d{6,}(?!_))(?![\p{L}\p{N}])/gu;
 // After an underscore require a file extension, so variable names stay intact.
 const ID_ALNUM_RE = /(?<![\p{L}\p{N}])[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![\p{L}\p{N}])/gu;
-const FILE_EXTENSION = /\.(?:pdf|csv|docx?|xlsx?|txt|xml|zip|jpe?g|png|log|json|tiff?|webp|html?|rtf|od[ts])\b(?!\.[a-z0-9])/i;
+const FILE_EXTENSION = /\.(?:pdf|csv|docx?|xlsx?|txt|xml|zip|jpe?g|png|log|json|tiff?|webp|html?|rtf|od[ts])\b(?![-.+#·–/:](?![a-z]+:)[a-z0-9])/i;
 const FILE_SUFFIX = new RegExp(String.raw`^(?:[_-][a-z0-9]+)*${FILE_EXTENSION.source}(?!\()`, 'i');
 const DATED_REFERENCE = /^\d{4}-\d{2}-\d{2}[/_-]\d{3,}(?![a-z0-9])/i;
 
@@ -593,7 +600,8 @@ const LABELLED_ID_RE = new RegExp(
 // each attachment makes a chain of filenames cost its length squared.
 const FIELD_START = new RegExp(String.raw`(?:${ID_LABEL}:|cv[vc]2?\b)`, 'iuy');
 const ID_WINDOW = 24;
-const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?=\d{3})(?!\d+%))[a-z0-9]+)*`, 'iuy');
+const AFTER_COUNT = /[ \t]+(?:copies|copias|times|veces)\b/iy;
+const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?=\d{3})(?!\d+(?:%|${AFTER_COUNT.source})))[a-z0-9]+)*`, 'iuy');
 const ID_GROUP = new RegExp(String.raw`(?!cv[vc]2\b|\d{1,2}:\d{2}\b)[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[-./][a-z0-9]+)*(?![\p{L}\p{N}])`, 'iuy');
 
 const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
@@ -655,7 +663,8 @@ function labelledIds(text: string, out: Span[]): void {
       ID_GROUP.lastIndex = end + 1;
       const group = ID_GROUP.exec(text)?.[0];
       if (!group || !/\d/.test(group) || text[ID_GROUP.lastIndex] === '%') break;
-      if (digits >= 3 && /^\d{1,2}$/.test(group) && /^ (?:copies|copias|times|veces)\b/i.test(text.slice(ID_GROUP.lastIndex, ID_GROUP.lastIndex + 8))) break;
+      AFTER_COUNT.lastIndex = ID_GROUP.lastIndex;
+      if (digits >= 3 && /^\d{1,2}$/.test(group) && AFTER_COUNT.test(text)) break;
       end = ID_GROUP.lastIndex;
       digits += group.match(/\d/g)!.length;
     }
@@ -725,7 +734,7 @@ const phrases = (list: string): string => list.trim().split(/\s*\n\s*/).map(anyC
 /** A capitalised word of a name, or an initial (`J.`). */
 const CUE_WORD = String.raw`(?:\p{Lu}[\p{Ll}\p{Lu}\p{M}'’\-]*\p{L}|\p{Lu}\.)`;
 const CUE_PARTICLE = String.raw`(?:(?:${NAME_PARTICLE})[ \t]+)`;
-const cueRun = (most: number): string => String.raw`${CUE_WORD}(?:[ \t]+${CUE_PARTICLE}*${CUE_WORD}){0,${most - 1}}`;
+const cueRun = (most: number, word = CUE_WORD): string => String.raw`${word}(?:[ \t]+${CUE_PARTICLE}*${word}){0,${most - 1}}`;
 const CUE_RUN_RE = new RegExp(cueRun(4), 'gu');
 const TITLE_FIRST = new RegExp(String.raw`^(?:${HONORIFIC})(?![\p{L}])`, 'u');
 /** Quote markers and indentation before the text of a line. */
@@ -786,8 +795,10 @@ function repeatLocalities(texts: string[], found: Span[][]): void {
   });
 }
 
+// AND in an upper-case document separates recipients.
+const RECIPIENT_NAME = new RegExp(cueRun(6, String.raw`(?<![\p{L}\p{M}])(?!${anyCase('and')}\b)${CUE_WORD}`), 'gu');
 const RECIPIENT_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:(?:${anyCase('emitid')}|${anyCase('expedid')})[aoAO][sS]?[ \t]+[aA](?:[ \t]+(?:${anyCase('favor de')}|${anyCase('nombre de')}))?|${anyCase('issued to')})(?:[ \t]*:[ \t]*|[ \t]+)(?<name>${cueRun(4)}(?:[ \t]+(?:y|and)[ \t]+${cueRun(4)}){0,3})(?![\p{L}\p{N}])`,
+  String.raw`(?<![\p{L}\p{N}])(?:(?:${anyCase('emitid')}|${anyCase('expedid')})[aoAO][sS]?[ \t]+[aA](?:[ \t]+(?:${anyCase('favor de')}|${anyCase('nombre de')}))?|${anyCase('issued to')})(?:[ \t]*:[ \t]*|[ \t]+)(?<name>${RECIPIENT_NAME.source}(?:[ \t]+(?:[yYeE]|${anyCase('and')})[ \t]+${RECIPIENT_NAME.source}){0,3})(?![\p{L}\p{N}])`,
   'gdu',
 );
 
@@ -975,7 +986,7 @@ export const cueDetector: Detector = {
       if (kind) add(start, run, kind);
     };
     for (const m of text.matchAll(RECIPIENT_RE)) {
-      const names = [...m.groups!.name!.matchAll(CUE_RUN_RE)];
+      const names = [...m.groups!.name!.matchAll(RECIPIENT_NAME)];
       for (const name of names) {
         if (names.length === 1 && !/\s/.test(name[0])) continue;
         if (TITLE_FIRST.test(name[0]) || /\b(?:resources|citizens|departments?|recursos|ciudadanos|hacienda|dirección|petición)\b/i.test(name[0])) continue;
@@ -1742,12 +1753,22 @@ function separateFields(text: string, span: Span, fields: Map<number, number>): 
     if (/\d/.test(text[i]!)) digits++;
     if (digits < 3 || !/[ :.]/.test(text[i]!)) continue;
     const end = fields.get(i + 1);
-    if (end && (text[i] !== '.' || end > span.end)) {
+    if (end && (text[i] !== '.' || end > span.end || fields.get(span.start) === i)) {
       span.end = i;
       if ((fields.get(span.start) ?? 0) < i) span.priority = PRIORITY.labelledReference;
       return;
     }
   }
+}
+
+// Ports and prefix lengths belong to an IP address layout. They are
+// not a reason to give up the validated fake, nor is a trailing year.
+function typedQualifier(text: string, value: Span, outer: Span): boolean {
+  if (value.start !== outer.start || value.priority !== PRIORITY.typedId || outer.priority === PRIORITY.known) return false;
+  const suffix = text.slice(value.end, outer.end);
+  if (/^-(?:19|20)\d{2}$/.test(suffix)) return true;
+  const scheme = (value.meta as { scheme?: string } | undefined)?.scheme;
+  return (scheme === 'ipv4' || scheme === 'ipv6') && /^(?::\d{1,5}|\/\d{1,3})$/.test(suffix);
 }
 
 // A phone or date strictly inside one reference token is part of the id.
@@ -1766,7 +1787,10 @@ function wholeReferences(text: string, spans: Span[]): Span[] {
     if (s.kind === 'id' && s.priority === PRIORITY.id && (!generic || s.end > generic.end)) generic = s;
     if (outer && s.end <= outer.end && (s.start > outer.start || s.end < outer.end)
       && (fields.get(s.start) === s.end || s.priority === PRIORITY.labelledReference)) {
-      outer.priority = PRIORITY.labelledReference;
+      if (typedQualifier(text, s, outer)) {
+        outer.priority = PRIORITY.labelledId;
+        outer = undefined;
+      } else outer.priority = PRIORITY.labelledReference;
     }
     if (s.kind !== 'id' || (s.priority !== PRIORITY.known && s.priority !== PRIORITY.labelledId && s.priority !== PRIORITY.labelledReference)) continue;
     // A repeated or listed id can be just part of a longer id. Keep

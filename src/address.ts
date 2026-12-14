@@ -82,7 +82,7 @@ const EN_STREET = String.raw`(?<![\p{L}\p{N}.,$€£¥%/])(?:${UNIT},?${SP})?\d{
 const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${anyOf(['planta', 'piso'])}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
 const ES_GAP = `(?:${OPT_SP},${OPT_SP}|${SP})`;
 const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}\d{1,3})(?![\p{L}\p{N}])`;
-const ES_UNIT = String.raw`(?:${ES_FLOOR}(?:${ES_GAP}?${ES_DOOR})?|${ES_DOOR}|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}${SP}\d{1,3})(?![\p{L}\p{N}])`;
+const ES_UNIT = String.raw`(?:${ES_FLOOR}(?<door>${ES_GAP}?${ES_DOOR})?|${ES_DOOR}|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}(?<room>${SP}\d{1,3}))(?![\p{L}\p{N}])`;
 const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
 const ES_NAME = String.raw`(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}`;
 const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NAME}|${GRAN_VIA}(?:${SP}${ES_NAME}|(?!,?${SP}(?:19|20)\d{2}\b)))`;
@@ -116,7 +116,7 @@ const NEXT_FIELD = new RegExp(`(?:${ID_LABEL})${SP}\\d`, 'iuy');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
-function localityEnd(text: string, street: RegExpMatchArray): number {
+function localityEnd(text: string, street: RegExpMatchArray, alternatives?: Array<[number, number]>): number {
   let end = street.index! + street[0].length;
   for (let pieces = 0; pieces < 4; pieces++) {
     PIECE_GAP.lastIndex = end;
@@ -140,6 +140,8 @@ function localityEnd(text: string, street: RegExpMatchArray): number {
       if (m && m[0].length > 1 && !COUNTRY_RE.test(m[0]) && !SIGN_OFF.has(m[0].toLowerCase())) next = from + m[0].length;
     }
     if (next < 0) break;
+    // If the next piece is a neighbouring amount, retain all earlier pieces.
+    alternatives?.push([street.index!, end]);
     end = next;
   }
   return end;
@@ -318,17 +320,15 @@ export function detectAddresses(text: string): AddressSpans {
   const ends = all.map((l) => l.at + bare(l.content).length);
   let k = 0;
   for (const m of text.matchAll(STREET_RE)) {
-    const end = localityEnd(text, m);
+    const end = localityEnd(text, m, streets);
     add(m.index, end);
     // Equal priority lets the longest surviving address win.
     const street = m.index + m[0].length;
-    if (end > street) streets.push([m.index, street]);
     const unit = m.groups?.unit ?? m.groups?.apt;
     if (unit) {
       streets.push([m.index, street - unit.length]);
-      // In "B2 12/03/2027", the date can take the second number.
-      const block = /[A-Za-z]\d{1,3}([ \t]+\d+)$/.exec(unit);
-      if (block) streets.push([m.index, street - block[1]!.length]);
+      const tail = m.groups?.door ?? m.groups?.room;
+      if (tail) streets.push([m.index, street - tail.length]);
     }
     while (k < all.length && (all[k] as Line).start <= end) k++;
     // Only a street that ends its line has a locality on the lines below.
