@@ -816,6 +816,12 @@ it.each([
   ['77 Rowanvale Road\nCase Hollow, OR 97399', '[REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
   ['77 Rowanvale Road\nCop Hollow, OR 97399', '[REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
   ['Calle Brumalta 14\nEsc. B\n28471 Valdoria', '[REDACTED_PLACE_1]\n[REDACTED_PLACE_2]\n[REDACTED_PLACE_3]'],
+  ['Sra. Nara Valdoria Gran Vía nº 14', 'Sra. [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
+  ['Issued to Nara Valdoria Gran Via no. 14', 'Issued to [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
+  ['Issued to Nara Cad Gran Vía de la Niebla 14, 3º B, CP 28471 Valdoria', 'Issued to [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
+  ['Sra. Nara Valdoria Gran Via Pintores de Ejemplo, 8', 'Sra. [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
+  ['Ship to: 77 Rowanvale Road\nCase Hollow, OR 97399, Your Order 88412', 'Ship to: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2], Your Order [REDACTED_ID_1]'],
+  ['77 Rowanvale Road\nCase Hollow, OR 97399, Ref AB-1234', '[REDACTED_PLACE_1]\n[REDACTED_PLACE_2], Ref [REDACTED_ID_1]'],
   ['Sra. Nara Valdoria Gran Vía 14, 28471 Brumavela', 'Sra. [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
   ['Issued to Nara Valdoria Gran Vía 14, 28471 Brumavela', 'Issued to [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
   ['Calle Brumalta 12, esc. B Larkholt Freight Ltd', '[REDACTED_PLACE_1] [REDACTED_ORG_1]'],
@@ -900,4 +906,21 @@ it.each(['AB-1234', 'ID 884123', 'Payment 847221'])('C2: a line ending in %s can
   expect(r.texts[0]).toContain('[REDACTED_ID_1]');
   expect(r.leaks.ok).toBe(true);
   expect(unblind(r.texts[0]!, r.mapping).text).toBe(prefix + field);
+});
+
+it.each(['A3-B4', 'A3_B4', 'A3/B4'])('C2: the short grouped ID %s stays distinct from a filename tag', (id) => {
+  const texts = [`Ref: ${id}`, `Ref: ${id}_rev2.pdf`, `Ref: ${id}_final.pdf`];
+  const r = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(r.texts).toEqual(['Ref: [REDACTED_ID_1]', 'Ref: [REDACTED_ID_1]_rev2.pdf', 'Ref: [REDACTED_ID_1]_final.pdf']);
+  expect(r.leaks.ok).toBe(true);
+  expect(r.texts.map((t) => unblind(t, r.mapping).text)).toEqual(texts);
+});
+
+it.each(['Issued to Aud Valestren\nTotal: AUD 300', 'Sra. Nara Cad CAD 300'])('C4: an amount restores even when its currency repeats a name in %s', (text) => {
+  const r = blind([text], { seed: '278' });
+  expect(r.texts[0]).toMatch(/(?:AUD|CAD) \d+$/);
+  expect(r.texts[0]).not.toMatch(/Valestren|Nara/);
+  expect(unblind(r.texts[0]!, r.mapping).text).toBe(text);
+  // A currency spelling the original name still warrants a warning.
+  expect(r.leaks.hits.some((hit) => hit.kind === 'person')).toBe(true);
 });

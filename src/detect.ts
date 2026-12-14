@@ -1,5 +1,5 @@
-import { detectAddresses, GRAN_VIA } from './address.js';
-import { CURRENCY_CODES, detectAmounts, MAX_AMOUNT_DIGITS } from './amounts.js';
+import { detectAddresses, ES_STREET_HEAD } from './address.js';
+import { type AmountOcc, CURRENCY_CODES, detectAmounts, MAX_AMOUNT_DIGITS } from './amounts.js';
 import { detectDates, EN_MONTHS, ES_MONTHS, WEEKDAYS } from './dates.js';
 import { foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import { detectIds } from './ids.js';
@@ -594,7 +594,7 @@ const anyCase = (phrase: string): string =>
 
 // A document can put a currency or street directly after a recipient.
 // The currency must survive for unblind to recognise the scaled amount.
-const NAME_BOUNDARY = String.raw`(?:${GRAN_VIA}(?=,?[ \t]{1,3}\d)|(?:${CURRENCY_CODES.map(anyCase).join('|')}|DNI|NIF|NIE|IBAN|CV[VC]2?|VAT|IVA)(?=[ \t\u00a0\u202f:]{0,3}\d))`;
+const NAME_BOUNDARY = String.raw`(?:${ES_STREET_HEAD}|(?:${CURRENCY_CODES.map(anyCase).join('|')}|DNI|NIF|NIE|IBAN|CV[VC]2?|VAT|IVA)(?=[ \t\u00a0\u202f:]{0,3}\d))`;
 // A name after a title: no "y" between words, and a second title starts a new name.
 const TITLED_WORD = String.raw`(?!(?:${HONORIFIC})(?!\p{L})|${NAME_BOUNDARY})${NAME_WORD}`;
 const TITLED_PART = String.raw`(?:(?:${NAME_PARTICLE})[ \t]+)*${TITLED_WORD}`;
@@ -665,8 +665,12 @@ function fileReference(raw: string, digits: number, file: boolean): string {
     if (!/^(?:(?:v|rev)\d+|final|copy|copia|signed)$/i.test(part)
       && !(file && /^[a-z]+\d?(?:-[a-z0-9]+)*$/i.test(part))) break;
     digits -= part.match(/\d/g)?.length ?? 0;
-    if (digits < 3) break;
-    cut -= part.length + 1;
+    const before = cut - part.length - 1;
+    if (digits < 3) {
+      if (digits === 2 && before > 0 && shortGroupedId(raw.slice(0, before))) cut = before;
+      break;
+    }
+    cut = before;
   }
   return raw.slice(0, cut);
 }
@@ -717,9 +721,9 @@ function labelledIds(text: string, out: Span[]): void {
       digits += group.match(/\d/g)!.length;
     }
     const raw = text.slice(start, end);
-    if (digits < 3 && !shortGroupedId(raw)) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
     const value = file || raw.includes('_') ? fileReference(raw, digits, file) : raw;
+    if (digits < 3 && !shortGroupedId(value)) continue;
     if (/^\d{1,2}:\d{2}$/.test(value)) continue;
     const priority = DATED_REFERENCE.test(value) ? PRIORITY.labelledReference : PRIORITY.labelledId;
     out.push({ start, end: start + value.length, kind: 'id', priority });
@@ -1725,6 +1729,12 @@ export function bareMentions(
     asWritten ? [] : found.filter((f) => !addresses[f.start] && !/\p{Lu}/u.test(text.slice(f.start, f.end))).map((f) => f.form),
   );
   const held = coverage(taken, text.length);
+  // A currency code that also names someone must still identify the amount.
+  for (const span of taken) {
+    if (span.kind !== 'amount' || !span.meta) continue;
+    const { fullStart, fullEnd } = span.meta as AmountOcc;
+    held.fill(1, fullStart, fullEnd);
+  }
   const out: Span[] = [];
   for (const f of found) {
     if (words.has(f.form) || covered(held, f.start, f.end)) continue;

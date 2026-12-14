@@ -85,14 +85,15 @@ const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${anyOf(['planta', 'piso'])}$
 const ES_GAP = `(?:${OPT_SP},${OPT_SP}|${SP})`;
 const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}(?:\d{1,3}(?:-?[A-Za-z])?|[A-Za-z]))(?![\p{L}\p{N}])`;
 const ES_UNIT = String.raw`(?:${ES_FLOOR}(?<door>${ES_GAP}?${ES_DOOR})?|${ES_DOOR}|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}(?<room>${SP}\d{1,3}))(?![\p{L}\p{N}])`;
-export const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
+const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
 const ES_NAME = String.raw`(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}`;
 const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NAME}|${GRAN_VIA}(?:${SP}${ES_NAME}|(?!,?${SP}(?:19|20)\d{2}\b)))`;
 /**
  * A Spanish street line: a street type, its name, maybe `nº`, the number, and maybe a
  * floor and door (`Calle de los Tilos Altos 14, 3º B`, `C/ Mayor 3`, `calle del Olmo, 14`).
  */
-const ES_STREET = String.raw`(?<![\p{L}\p{N}])${ES_ROAD}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])(?<unit>${ES_GAP}${ES_UNIT})?`;
+export const ES_STREET_HEAD = String.raw`(?<![\p{L}\p{N}])${ES_ROAD}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])`;
+const ES_STREET = `${ES_STREET_HEAD}(?<unit>${ES_GAP}${ES_UNIT})?`;
 
 /** A box number in place of a street. */
 const BOX = String.raw`(?:P\.?[ \t]?O\.?${SP}${ci('Box')}|${ci('Apartado')}(?:${SP}${ci('de')}${SP}${ci('correos')})?)${SP}\d{1,6}(?![\p{L}\p{N}])`;
@@ -122,7 +123,7 @@ const LOCALITY_PIECES: RegExp[] = [
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
 // A label can also be a name word ("Case Hollow"). Require a value with digits.
-const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|confirmation|verification)(?![\\p{L}\\p{N}])(?=[ \\t:#=.]+[a-z._/-]*\\d)`, 'iu');
+const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:your|su|my|see|support)${SP})?(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|confirmation|verification)(?![\\p{L}\\p{N}])(?=[ \\t:#=.]+[a-z._/-]*\\d)`, 'iu');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
@@ -258,6 +259,15 @@ export function detectAddresses(text: string): AddressSpans {
     held.fill(1, s, e);
     places.push([s, e]);
   };
+  // A locality can share a continuation line with another field. Preserve
+  // an independently recognisable prefix and stop the block at the field.
+  const endsAtField = (line: string, at: number): boolean => {
+    const field = NEXT_FIELD.exec(line);
+    if (!field) return false;
+    const prefix = bare(line.slice(0, field.index).trimEnd());
+    if (LOCALITY_LINE.test(prefix) || UNIT_LINE.test(prefix)) add(at, at + prefix.length);
+    return true;
+  };
   const all = lines(text);
 
   // Labelled blocks: the label, then its lines up to a blank line or another field.
@@ -289,7 +299,7 @@ export function detectAddresses(text: string): AddressSpans {
         continue;
       }
       const end = streetLine(l.content);
-      if (street && end < 0 && NEXT_FIELD.test(c)) break;
+      if (street && end < 0 && endsAtField(c, l.at)) break;
       if (end > 0 || LOCALITY_LINE.test(c) || UNIT_LINE.test(c) || (street && TOWN_LINE.test(c))) {
         add(l.at, l.at + (end > 0 ? end : c.length));
         street = true;
@@ -355,7 +365,7 @@ export function detectAddresses(text: string): AddressSpans {
     if (k === 0 || k >= all.length || end < (ends[k - 1] as number)) continue;
     for (let j = k; j < Math.min(all.length, k + 3); j++) {
       const c = bare((all[j] as Line).content);
-      if (COUNTRY_RE.test(c) || NEXT_FIELD.test(c)) break;
+      if (COUNTRY_RE.test(c) || endsAtField(c, all[j]!.at)) break;
       const town = TOWN_LINE.test(c) && LOCALITY_LINE.test(bare((all[j + 1] as Line | undefined)?.content ?? ''));
       if (!LOCALITY_LINE.test(c) && !UNIT_LINE.test(c) && !town) break;
       add((all[j] as Line).at, (all[j] as Line).at + c.length);
