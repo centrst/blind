@@ -303,7 +303,7 @@ function privateHosts(texts: string[], found: Span[][], ctx: DetectContext): Spa
         break;
       }
     }
-    return resolveSpans([...spans, ...more]);
+    return [...spans, ...more];
   });
 }
 
@@ -542,6 +542,15 @@ export const idDetector: Detector = {
       if (!/[A-Za-z]/.test(t) && !(filename && /^\d+$/.test(t))) continue;
       if (/^[A-Za-z]\d-\d{4}$/.test(t)) continue; // Q4-2026
       alphanumeric.push({ start, end, kind: 'id', priority: PRIORITY.id });
+      // If the leading segment belongs to a stronger field (e.g. IBAN),
+      // retain the independent alphanumeric ID after a separator.
+      if (text[start - 1] === '_') {
+        const after = t.search(/[-/]/);
+        const tail = t.slice(after + 1);
+        if (after >= 0 && tail.length >= 6 && /[a-z]/i.test(tail) && (tail.match(/\d/g) ?? []).length >= 4) {
+          alphanumeric.push({ start: start + after + 1, end, kind: 'id', priority: PRIORITY.id });
+        }
+      }
     }
     const digitsInTech = insideOf(tech);
     for (const m of text.matchAll(ID_DIGITS_RE)) {
@@ -671,7 +680,8 @@ function labelledIds(text: string, out: Span[]): void {
     const raw = text.slice(start, end);
     if (digits < 3) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
-    const value = file ? fileReference(raw, digits) : raw;
+    const versioned = /[-/]/.test(raw) && /_v\d$/i.test(raw);
+    const value = file || versioned ? fileReference(raw, digits) : raw;
     if (/^\d{1,2}:\d{2}$/.test(value)) continue;
     const priority = DATED_REFERENCE.test(value) ? PRIORITY.labelledReference : PRIORITY.labelledId;
     out.push({ start, end: start + value.length, kind: 'id', priority });
@@ -1759,7 +1769,7 @@ function foundHere(spans: Span[], length: number): Span[] {
 
 // A neighbour can start like another id group. Keep the complete groups
 // before it, but never split a phone, date or typed id that fits as a whole.
-function separateFields(text: string, span: Span, fields: Map<number, Span>): void {
+function separateFields(text: string, span: Span, fields: Map<number, Span>, listed: Set<number>): void {
   const first = fields.get(span.start);
   // A time after a calendar date is not an id suffix.
   if (first?.kind === 'date' && /^[Tt]\d/.test(text.slice(first.end, first.end + 2))) {
@@ -1771,7 +1781,12 @@ function separateFields(text: string, span: Span, fields: Map<number, Span>): vo
     if (/\d/.test(text[i]!)) digits++;
     if (digits < 3 || !/[ :._+#·–/-]/.test(text[i]!)) continue;
     const field = fields.get(i + 1);
-    if (!field) continue;
+    if (!field) {
+      if (!listed.has(i + 1)) continue;
+      span.end = i;
+      span.priority = PRIORITY.labelledId;
+      return;
+    }
     // A date joined to a serial can be inside a longer reference.
     if (field.kind === 'date' && field.end < span.end && /[/_-]/.test(text[field.end]!) && !fields.has(field.end + 1)) continue;
     // Compact phone-shaped digits can be an invoice serial. A spaced
@@ -1803,8 +1818,14 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
   if (keepIds) return spans.map((s) => s.kind === 'id' && s.priority === PRIORITY.labelledReference
     ? { ...s, priority: PRIORITY.known } : s);
   if (!spans.some((s) => s.kind === 'id' && s.priority !== PRIORITY.id && s.priority !== PRIORITY.typedId)) return spans;
+  // A phone reading that cuts across a typed ID will lose. It must not
+  // split a reference at the apparent country code before that ID.
+  const strong = spans.filter((s) => s.priority === PRIORITY.typedId || (s.priority ?? 0) >= PRIORITY.iban);
+  const held = strong.length ? coverage(strong, text.length) : undefined;
+  const listed = new Set(spans.filter((s) => s.kind === 'id' && s.priority === PRIORITY.known).map((s) => s.start));
   const fields = new Map<number, Span>();
   for (const s of spans) {
+    if (held && s.kind === 'phone' && covered(held, s.start, s.end)) continue;
     if (s.kind !== 'id' || s.priority === PRIORITY.typedId) {
       if (s.end > (fields.get(s.start)?.end ?? 0)) fields.set(s.start, s);
     }
@@ -1828,10 +1849,11 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
         && /^(?:[a-z]+-)*$/i.test(text.slice(generic.start, s.start))
         && /^(?:-(?:[a-z]{2,}|\d{1,2}))*$/i.test(text.slice(s.end, generic.end));
       // A generic token can contain more fields than the listed reference.
-      if (!file) generic.priority = Math.min(PRIORITY.known, s.priority!);
+      const twoListed = listed.has(generic.start) && (s.start > generic.start || (s.end < generic.end && listed.has(s.end + 1)));
+      if (!file && !twoListed) generic.priority = Math.min(PRIORITY.known, s.priority!);
     }
     if ((fields.get(s.start)?.end ?? 0) >= s.end) continue;
-    if (s.priority !== PRIORITY.known && fields.size) separateFields(text, s, fields);
+    if (s.priority !== PRIORITY.known && (fields.size || listed.size)) separateFields(text, s, fields, listed);
     if ((!outer || s.end > outer.end) && !/\s/.test(text.slice(s.start, s.end))) outer = s;
   }
   return spans;
@@ -1890,13 +1912,15 @@ function repeatedIds(texts: string[], spans: Span[][]): (text: string) => Span[]
  * two-letter parts found in lower case.
  */
 export function findSpans(texts: string[], ctx: DetectContext, detectors: Detector[], listed: KnownValue[] = ctx.known ?? [], callerSpans?: (index: number) => Span[], keepIds = false): Span[][] {
-  const detected = privateHosts(texts, texts.map((t, index) => {
-    const raw = [...detectors.flatMap((d) => d.detect(t, ctx)), ...(callerSpans?.(index) ?? [])].filter((s) => {
+  const candidates = texts.map((t, index) =>
+    [...detectors.flatMap((d) => d.detect(t, ctx)), ...(callerSpans?.(index) ?? [])].filter((s) => {
       if ((s.kind === 'amount' || s.kind === 'date') && !s.meta) return false;
       return s.start >= 0 && s.end <= t.length;
-    });
-    return resolveSpans(foundHere(wholeReferences(t, raw, keepIds), t.length));
-  }), ctx);
+    }));
+  // Resolve only after all links are known, or a late link can displace
+  // a reference whose other fields have already been discarded.
+  const detected = privateHosts(texts, candidates, ctx).map((raw, i) =>
+    resolveSpans(foundHere(wholeReferences(texts[i]!, raw, keepIds), texts[i]!.length)));
   const addressed = addressNames(texts, detected, ctx);
   const firstPass = detected.map((spans, ti) => {
     const text = texts[ti] as string;

@@ -708,9 +708,43 @@ it.each(['120000 EUR', '2028-05-01', '12345678Z'])('C2: a listed reference in a 
 });
 
 it('C2: a compound reference before an underscore needs no file extension', () => {
-  const texts = ['EXP-2026-7670_final', 'EXP-2026-7670_v2', 'build_123456_docs'];
+  const texts = ['EXP-2026-7670_final', 'Expediente: EXP-2026-7670_v2', 'build_123456_docs'];
   const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
-  expect(result.texts).toEqual(['[REDACTED_ID_1]_final', '[REDACTED_ID_1]_v2', texts[2]]);
+  expect(result.texts).toEqual(['[REDACTED_ID_1]_final', 'Expediente: [REDACTED_ID_1]_v2', texts[2]]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each(['FAC/2026/00841', 'INV-2026-00845', '2027/00841'])('C2: a phone reading across %s and a DNI cannot expose its serial', (ref) => {
+  const texts = ['Ref: ' + ref + ' 12345678Z', 'Ref: ' + ref, '12345678Z'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(['Ref: [REDACTED_ID_1] [REDACTED_ID_2]', 'Ref: [REDACTED_ID_1]', '[REDACTED_ID_2]']);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each(['2027-03-19', '12345678Z', '4111 1111 1111 1111', 'EXP-2026-7670'])('C2: a link found through another address cannot displace %s', (value) => {
+  const texts = ['Ref: ' + value + '/365.marrow.example/login', 'quill@marrow.example', 'Ref: ' + value];
+  const result = blind(texts, { seed: '42' });
+  expect(result.texts[0]!.startsWith(result.texts[2]! + '/')).toBe(true);
+  expect(result.texts[0]).not.toContain(value);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C2: a trailing identifier remains protected when the preceding token is an IBAN', () => {
+  const text = 'Ref: 4512_ES9297310630357129854623-12345678Z';
+  const result = blind([text], { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(['Ref: [REDACTED_ID_1]_[REDACTED_IBAN_1]-[REDACTED_ID_2]']);
+  expect(result.leaks.ok).toBe(true);
+  expect(unblind(result.texts[0]!, result.mapping).text).toBe(text);
+});
+
+it('C2: a price cannot merge two adjacent listed IDs', () => {
+  const texts = ['Ref: 4512.12345678Z 120000 EUR', '4512', '12345678Z', '120000 EUR'];
+  const known = ['4512', '12345678Z'].map((value) => ({ kind: 'id' as const, value }));
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder', known });
+  expect(result.texts[0]).toBe('Ref: ' + result.texts[1] + '.' + result.texts[2] + ' ' + result.texts[3]);
   expect(result.leaks.ok).toBe(true);
   expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
 });
