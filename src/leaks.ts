@@ -32,6 +32,8 @@ export interface Original {
 
 export interface LeakInput {
   outputs: string[];
+  /** A generated placeholder's ordinal is not a copy of a carried code. */
+  placeholders?: boolean;
   /** Per output text, the ranges the engine wrote. Amounts and dates are checked outside them. */
   replaced: Array<Array<[number, number]>>;
   /**
@@ -312,11 +314,12 @@ function scan(input: LeakInput, prep: Prepared): LeakReport {
     for (const index of possible?.(out.replace(/[^A-Za-z0-9]/g, '').toLowerCase()) ?? []) {
       const w = prep.values[index] as FlexValue;
       const { chars, colon, carriedNumbers } = w;
-      w.match ??= alternativesMatcher([flexAtoms([...chars], flexSep(colon))], '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
-      // As in detection, a carried short code is literal. A version
-      // such as 4.8.2 is not another copy of 482.
+      // Match carried short codes literally from the outset. Filtering a
+      // flexible match afterwards can hide an overlapping literal copy.
+      w.match ??= alternativesMatcher(carriedNumbers ? [...carriedNumbers].map(literalAtoms) : [flexAtoms([...chars], flexSep(colon))],
+        '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
       const offsets = w.match(out).filter(([a, b]) => !carriedNumbers ||
-        (carriedNumbers.has(out.slice(a, b)) && !numberPart(out, a, b))).map(([offset]) => offset);
+        (!numberPart(out, a, b) && !(input.placeholders && overlaps(a, b, ranges)))).map(([offset]) => offset);
       if (offsets.length) matches.set(index, offsets);
     }
     // Keep the report's original rule order, then occurrence order within each rule.

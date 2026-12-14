@@ -4,7 +4,7 @@
  * invoices write (`Shipping address`, `Ship to`, `Dirección de envío`).
  * English street lines (number, name, suffix, unit), Spanish ones (street
  * type, name, number, floor and door), US and Canadian localities, UK
- * postcodes and five-digit postal codes before a town. Not a geocoder: a
+ * postcodes and five-digit postal codes beside a town. Not a geocoder: a
  * street without a number, a town alone in prose and other layouts are not
  * read. Every pattern is bounded, so a long run of spaces costs no more than
  * a short one.
@@ -79,10 +79,10 @@ const STREET_WORD = String.raw`(?:${WORD}|\d{1,3}(?:st|nd|rd|th))`;
  */
 const EN_STREET = String.raw`(?<![\p{L}\p{N}.,$€£¥%/])(?:${UNIT},?${SP})?\d{1,6}[A-Za-z]?(?:[-/]\d{1,4}[A-Za-z]?)?${SP}(?:${DIRECTION}${SP})?(?:${STREET_WORD}${SP}){1,4}${EN_SUFFIX}\.?(?:${SP}${DIRECTION})?(?![\p{L}\p{N}])(?:,?${SP}${UNIT})?`;
 
-const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${ci('planta')}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
+const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${anyOf(['planta', 'piso'])}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
 const ES_GAP = `(?:${OPT_SP},${OPT_SP}|${SP})`;
 const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}\d{1,3})(?![\p{L}\p{N}])`;
-const ES_UNIT = String.raw`(?:${ES_FLOOR}(?:${ES_GAP}?${ES_DOOR})?|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}${SP}\d{1,3})(?![\p{L}\p{N}])`;
+const ES_UNIT = String.raw`(?:${ES_FLOOR}(?:${ES_GAP}?${ES_DOOR})?|${ES_DOOR}|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}${SP}\d{1,3})(?![\p{L}\p{N}])`;
 const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
 const ES_NAME = String.raw`(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}`;
 const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NAME}|${GRAN_VIA}(?:${SP}${ES_NAME}|(?!,?${SP}(?:19|20)\d{2}\b)))`;
@@ -104,8 +104,8 @@ const LOCALITY_PIECES: RegExp[] = [
   // Ashcombe Vale ZZ1 4QX
   new RegExp(`${TOWN},?${SP}${UK_POST}(?![\\p{L}\\p{N}])`, 'uy'),
   // The town and five-digit postcode can appear in either order.
+  new RegExp(`(?:C\\.?P\\.?:?${SP})?\\d{5}${SP}${TOWN}`, 'uy'),
   new RegExp(`${TOWN},?${SP}\\d{5}(?![\\p{L}\\p{N}])`, 'uy'),
-  new RegExp(`\\d{5}${SP}${TOWN}`, 'uy'),
   // OR 97399, ZZ1 4QX, 97399 on their own
   new RegExp(`(?:${US_REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
@@ -336,7 +336,7 @@ export function detectAddresses(text: string): AddressSpans {
 }
 
 const KEEP_WORDS: ReadonlySet<string> = new Set(
-  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'planta', 'º', 'ª', 'puerta', 'ático', 'atico', 'bajo', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
+  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'planta', 'piso', 'cp', 'º', 'ª', 'puerta', 'ático', 'atico', 'bajo', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
     .map((w) => w.toLowerCase()),
 );
 

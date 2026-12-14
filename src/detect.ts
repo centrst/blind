@@ -16,10 +16,10 @@ export const PRIORITY = {
   url: 100,
   email: 95,
   iban: 90,
+  labelledReference: 89,
   typedId: 88,
   phone: 85,
   amount: 80,
-  labelledReference: 79,
   date: 78,
   /** Above `known`, so a known town inside an address does not leave the rest of it behind. */
   address: 72,
@@ -603,8 +603,8 @@ const LABELLED_ID_RE = new RegExp(
 // each attachment makes a chain of filenames cost its length squared.
 const FIELD_START = new RegExp(String.raw`(?:${ID_LABEL}:|cv[vc]2?\b)`, 'iuy');
 const ID_WINDOW = 24;
-const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?![a-z][a-z0-9]*:))[a-z0-9]+)*`, 'iuy');
-const ID_GROUP = new RegExp(String.raw`(?!cv[vc]2\b)[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[-./][a-z0-9]+)*(?![\p{L}\p{N}:])`, 'iuy');
+const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?=\d))[a-z0-9]+)*`, 'iuy');
+const ID_GROUP = new RegExp(String.raw`(?!cv[vc]2\b|\d{1,2}:\d{2}\b)[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[-./][a-z0-9]+)*(?![\p{L}\p{N}])`, 'iuy');
 
 const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
 
@@ -664,8 +664,8 @@ function labelledIds(text: string, out: Span[]): void {
     while (text[end] === ' ' && end + 1 < start + ID_WINDOW && !DATED_REFERENCE.test(token)) {
       ID_GROUP.lastIndex = end + 1;
       const group = ID_GROUP.exec(text)?.[0];
-      if (!group || !/\d/.test(group)) break;
-      if (digits >= 3 && /^ (?:copies|copias|times|veces)\b/i.test(text.slice(ID_GROUP.lastIndex, ID_GROUP.lastIndex + 8))) break;
+      if (!group || !/\d/.test(group) || text[ID_GROUP.lastIndex] === '%') break;
+      if (digits >= 3 && /^\d{1,2}$/.test(group) && /^ (?:copies|copias|times|veces)\b/i.test(text.slice(ID_GROUP.lastIndex, ID_GROUP.lastIndex + 8))) break;
       end = ID_GROUP.lastIndex;
       digits += group.match(/\d/g)!.length;
     }
@@ -790,7 +790,7 @@ function repeatLocalities(texts: string[], found: Span[][]): void {
   texts.forEach((text, i) => {
     const sk = skeleton(text);
     const copies = find(sk.text).map(([a, b]) => ({
-      start: sk.from[a]!, end: pastMarks(text, sk.from[b - 1]! + 1), kind: 'place' as const, priority: PRIORITY.mention, meta: LOCALITY,
+      start: sk.from[a]!, end: pastMarks(text, sk.from[b - 1]! + 1), kind: 'place' as const, priority: PRIORITY.known, meta: LOCALITY,
     })).filter(({ start, end }) => !lowerCased(text.slice(start, end)));
     if (copies.length) found[i] = resolveSpans([...found[i]!, ...copies]);
   });
@@ -1739,6 +1739,44 @@ function foundHere(spans: Span[], length: number): Span[] {
   });
 }
 
+// A neighbour can start like another id group. Keep the complete groups
+// before it, but never split a phone, date or typed id that fits as a whole.
+function separateFields(text: string, span: Span, fields: Map<number, number>): void {
+  let digits = 0;
+  for (let i = span.start; i < span.end; i++) {
+    if (/\d/.test(text[i]!)) digits++;
+    if (digits >= 3 && /[ :]/.test(text[i]!) && fields.has(i + 1)) {
+      span.end = i;
+      span.priority = PRIORITY.labelledReference;
+      return;
+    }
+  }
+}
+
+// A phone or date strictly inside one reference token is part of the id.
+// Walk longer spans first at a shared start, keeping the furthest id end.
+function wholeReferences(text: string, spans: Span[]): Span[] {
+  const fields = new Map<number, number>();
+  for (const s of spans) {
+    if (s.kind === 'phone' || s.kind === 'date' || s.kind === 'amount' || s.priority === PRIORITY.typedId) {
+      fields.set(s.start, Math.max(fields.get(s.start) ?? 0, s.end));
+    }
+  }
+  if (!fields.size && !spans.some((s) => s.priority === PRIORITY.labelledReference)) return spans;
+  let outer: Span | undefined;
+  for (const s of spans.slice().sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (outer && s.end <= outer.end && (s.start > outer.start || s.end < outer.end)
+      && (fields.get(s.start) === s.end || s.priority === PRIORITY.labelledReference)) {
+      outer.priority = PRIORITY.labelledReference;
+    }
+    if (s.kind !== 'id' || (s.priority !== PRIORITY.known && s.priority !== PRIORITY.labelledId && s.priority !== PRIORITY.labelledReference)) continue;
+    if ((fields.get(s.start) ?? 0) >= s.end) continue;
+    if (s.priority === PRIORITY.labelledId && fields.size) separateFields(text, s, fields);
+    if ((!outer || s.end > outer.end) && !/\s/.test(text.slice(s.start, s.end))) outer = s;
+  }
+  return spans;
+}
+
 export const SHORT_NUMBER = /^(?:\d{1,4}|(?:0[1-9]|1[0-2])\/(?:\d{2}|\d{4}))$/;
 
 /** A repeated number must not be a piece of a decimal, percentage, version or longer number. */
@@ -1797,16 +1835,7 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
       if ((s.kind === 'amount' || s.kind === 'date') && !s.meta) return false;
       return s.start >= 0 && s.end <= t.length;
     });
-    // A neighbouring date or amount can start like another id group.
-    // Offer each complete prefix too. The longest non-overlapping one wins.
-    raw.forEach((span) => {
-      if (span.kind !== 'id' || span.priority !== PRIORITY.labelledId) return;
-      const value = t.slice(span.start, Math.min(span.end, span.start + ID_WINDOW));
-      for (const space of value.matchAll(/ /g)) {
-        if ((value.slice(0, space.index).match(/\d/g)?.length ?? 0) >= 3) raw.push({ ...span, end: span.start + space.index });
-      }
-    });
-    return resolveSpans(foundHere(raw, t.length));
+    return resolveSpans(foundHere(wholeReferences(t, raw), t.length));
   }), ctx);
   const addressed = addressNames(texts, detected, ctx);
   const firstPass = detected.map((spans, ti) => {
@@ -1850,7 +1879,7 @@ export function findSpans(texts: string[], ctx: DetectContext, detectors: Detect
     const people = [...named, ...bareMentions(text, parts, [...spans, ...named], PRIORITY.mention, true)];
     const echoed = uncasedOrgs.detect(text, ctx).map((span) => ({ ...span, priority: PRIORITY.mention }));
     const copies = references(text);
-    return resolveSpans([...spans, ...copies, ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention), ...echoed]);
+    return resolveSpans([...wholeReferences(text, [...spans, ...copies]), ...people, ...repeatedNames(text, orgs, [...spans, ...people], PRIORITY.mention), ...echoed]);
   });
   repeatLocalities(texts, found);
   // A two-letter part in lower case ("li" of "Li Na") is the name too, unless the

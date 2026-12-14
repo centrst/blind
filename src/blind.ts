@@ -206,6 +206,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
   const given: KnownValue[] = [...(opts.known ?? [])];
   const carried: (KnownValue & { locality?: true })[] = [];
   const localities = new Set<string>();
+  const listedPlaces = new Set(given.filter((k) => k.kind === 'place').map((k) => skeleton(k.value.trim()).text));
   for (const p of prev?.pairs ?? []) {
     const kind = CARRIED[p.kind];
     // A kept kind's value from an earlier pair (a host of a replaced address) stays as written, so it is not looked for.
@@ -734,12 +735,14 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
     const k = `${p.kind}|${p.real}|${p.fake}`;
     if (seenPair.has(k)) continue;
     seenPair.add(k);
-    pairs.push(p.kind === 'place' && localities.has(p.real) ? { ...p, locality: true } : p);
+    if (p.kind !== 'place' || (!p.locality && !localities.has(p.real))) pairs.push(p);
+    else if (listedPlaces.has(skeleton(p.real).text)) pairs.push({ kind: p.kind, real: p.real, fake: p.fake });
+    else pairs.push({ ...p, locality: true });
   }
 
   const mapping: Mapping = { version: 1, seed, replaceWith: mode, factor, dayShift, dateOrder, refYear, pairs, ...(literals.length ? { literals } : {}), ...(keepList.length ? { keep: keepList } : {}) };
   const leaks = checkLeaks({
-    outputs: outTexts, replaced, written, originals, deny, amountKeys, dateKeys, dateOrder, unenforced, addresses: !keep.has('place'), kept: keptRanges,
+    outputs: outTexts, placeholders: mode === 'placeholder', replaced, written, originals, deny, amountKeys, dateKeys, dateOrder, unenforced, addresses: !keep.has('place'), kept: keptRanges,
   });
   if (opts.paranoid) {
     // A caller's public platform signs its mail with its name, like the built-in ones.

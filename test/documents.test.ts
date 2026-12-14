@@ -23,6 +23,15 @@ const documents = [
   'Tarjeta: ****4242\nCaduca: |04/29|',
   'Historia clínica NHC:|4512|',
   'Ref: |4 5 1 2|',
+  'Ref: |4512 9981|: paid',
+  'Ref: |AB12 3456|: paid',
+  'Ref: |QZ-17 842|: paid',
+  'Order |4512| 12:30',
+  '|Gran Vía 14, piso 3, puerta 19, CP 28471 Valdoria|',
+  'Policy number: |4512 7781 9921| copies',
+  'Ref: |4512 3456| 2 copies',
+  'Order: |4512| 30%',
+  '|Gran Vía 14, puerta 19, 28471 Valdoria|',
   'Member ID: |AB12 3456|',
   'Passport No. |QZ-17 842|',
   'Policy number: |4512 AB12 9981|',
@@ -403,4 +412,73 @@ it('C21: carried codes with the same digits keep both literal leak rules in eith
     const result = blind(links, { mapping: first.mapping, allowDomains: ['public.example'] });
     expect(result.leaks.hits).toEqual([{ kind: 'id', textIndex: 0, offset: 32 }, { kind: 'id', textIndex: 1, offset: 32 }]);
   }
+});
+
+it('C2: phone-shaped digits inside a labelled reference cannot take the next date', () => {
+  const texts = ['Order:4512:19/03/2027', 'Ref: VT_849 8749 24 March 2028'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(['Order:[REDACTED_ID_1]:[REDACTED_DATE_1]', 'Ref: [REDACTED_ID_2] [REDACTED_DATE_2]']);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each(['EX.2027-03-19/927', '2028/781459837', '781459837/92'])('C2: a phone or date inside %s cannot split the reference', (value) => {
+  const texts = [`Ref: ${value}`, `file_${value}_copy.pdf`];
+  for (const known of [[], [{ kind: 'id' as const, value }]]) {
+    const result = blind(texts, { known, seed: '42', replaceWith: 'placeholder' });
+    expect(result.texts).toEqual(['Ref: [REDACTED_ID_1]', 'file_[REDACTED_ID_1]_copy.pdf']);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it('C21: listing an inferred place extends the saved match to lower case', () => {
+  const first = blind(['Office: Clearing'], { seed: '42' });
+  const next = blind(['Clearing'], { mapping: first.mapping, known: [{ kind: 'place', value: 'Clearing' }] });
+  const result = blind(['clearing.'], { mapping: next.mapping });
+  expect(result.texts[0]).toBe(next.texts[0]!.toLowerCase() + '.');
+  expect(result.leaks.ok).toBe(true);
+});
+
+it('C21: a punctuation variant cannot hide an overlapping carried expiry', () => {
+  const first = blind(['Ref: 1212', 'Expiry date: 12/12'], { seed: '42' });
+  const result = blind(['https://public.example/path/12-12/12'], { mapping: first.mapping, allowDomains: ['public.example'] });
+  expect(result.leaks.hits).toEqual([{ kind: 'id', textIndex: 0, offset: 31 }]);
+});
+
+it('C21: a generated placeholder number is not a copy of a carried code', () => {
+  const texts = ['Order: 101', ...Array.from({ length: 100 }, (_, i) => 'Ref: QX' + (33200 + i))];
+  const first = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  const result = blind([texts.at(-1)!], { mapping: first.mapping });
+  expect(result.texts).toEqual(['Ref: [REDACTED_ID_101]']);
+  expect(result.leaks.ok).toBe(true);
+});
+
+it('C21: a neighbouring dotted or multi-word label must not become part of a carried id', () => {
+  const texts = ['Order:4512:Ref.:9981', 'Order:4512:Member ID:9981', 'Order:4512:CVV2 482', 'Order:4512:Tel.:781234567'];
+  const first = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(first.texts).toEqual([
+    'Order:[REDACTED_ID_1]:Ref.:[REDACTED_ID_2]', 'Order:[REDACTED_ID_1]:Member ID:[REDACTED_ID_2]',
+    'Order:[REDACTED_ID_1]:CVV2 [REDACTED_ID_3]', 'Order:[REDACTED_ID_1]:Tel.:[REDACTED_PHONE_1]',
+  ]);
+  expect(blind(['See 4512.'], { mapping: first.mapping }).texts).toEqual(['See [REDACTED_ID_1].']);
+});
+
+it('C21: a carried or listed surname cannot displace a longer labelled town', () => {
+  const first = blind(['Patient: Nara Valdoria'], { seed: '42', replaceWith: 'placeholder' });
+  const texts = ['Office: Valdoria Heights', 'Visit Valdoria Heights.'];
+  for (const options of [{ mapping: first.mapping }, { seed: '42', replaceWith: 'placeholder' as const, known: [{ kind: 'person' as const, value: 'Nara Valdoria' }] }]) {
+    const result = blind(texts, options);
+    expect(result.texts).toEqual(['Office: [REDACTED_PLACE_1]', 'Visit [REDACTED_PLACE_1].']);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it('C2: a phone with an international prefix wins over its local number and a reference label', () => {
+  const phone = '0034 781 459 837';
+  const result = blind(['Ref: ' + phone], { seed: '42' });
+  expect(result.texts[0]).toMatch(/^Ref: 0034 /);
+  expect(result.mapping.pairs).toContainEqual({ kind: 'phone', real: phone, fake: result.texts[0]!.slice(5) });
+  expect(result.leaks.ok).toBe(true);
 });
