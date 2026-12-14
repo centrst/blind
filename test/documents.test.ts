@@ -964,3 +964,35 @@ it.each(['Gate code 4471', 'PO 11728', 'booking 88412', 'Order 47', 'Ref AB12', 
     expect(unblind(r.texts[0]!, r.mapping).text).toBe(t);
   }
 });
+
+it.each([
+  ['PO 11728, Case Hollow, OR 97399', 'PO [REDACTED_ID_1], [REDACTED_PLACE_2]'],
+  ['Case Hollow, Order 88412, OR 97399', '[REDACTED_PLACE_2], Order [REDACTED_ID_1], [REDACTED_PLACE_3]'],
+  ['Case Hollow, OR, Order 88412, 97399', '[REDACTED_PLACE_2], Order [REDACTED_ID_1], [REDACTED_PLACE_3]'],
+  ['Confirmación es: 824 case hollow, OR 97399', 'Confirmación es: [REDACTED_ID_1] [REDACTED_PLACE_2]'],
+  ['Case Hollow, OR 97399 (PO 11728)', '[REDACTED_PLACE_2] (PO [REDACTED_ID_1])'],
+  ['Case Hollow, OR 97399, CVV2: 824, Order #88412, qty 2, Gate code 4471!', '[REDACTED_PLACE_2], CVV2: [REDACTED_ID_1], Order #[REDACTED_ID_2], qty 2, Gate code [REDACTED_ID_3]!'],
+])('C59: protect each field and the surrounding locality in %s', (line, expected) => {
+  const text = 'Ship to: 77 Rowanvale Road\n' + line;
+  const r = blind([text], { seed: '42', replaceWith: 'placeholder' });
+  expect(r.texts[0]).toBe('Ship to: [REDACTED_PLACE_1]\n' + expected);
+  expect(r.leaks.ok).toBe(true);
+  expect(unblind(r.texts[0]!, r.mapping).text).toBe(text);
+});
+
+it.each(['nº', 'nº.', 'no.'])('C59: a number marker %s does not turn the street name into a street type', (marker) => {
+  const text = 'Gran Vía ' + marker + ' 14';
+  const r = blind([text], { seed: '42', known: [{ kind: 'place', value: 'Gran Vía' }] });
+  expect(r.texts[0]).not.toContain('Gran Vía');
+  expect(r.texts[0]).toContain(' ' + marker + ' ');
+  expect(r.leaks.ok).toBe(true);
+  expect(unblind(r.texts[0]!, r.mapping).text).toBe(text);
+});
+
+it.each(['Apt 2B', 'P.O. Box 12', 'local 3', '3º B'])('C59: the locality between %s and a separate order stays covered', (unit) => {
+  const text = 'Ship to: 77 Rowanvale Road\n' + unit + ', Case Hollow, OR 97399, Your Order 88412';
+  const r = blind([text], { seed: '42', replaceWith: 'placeholder' });
+  expect(r.texts[0]).toBe('Ship to: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2], Your Order [REDACTED_ID_1]');
+  expect(r.leaks.ok).toBe(true);
+  expect(unblind(r.texts[0]!, r.mapping).text).toBe(text);
+});

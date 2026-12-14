@@ -166,7 +166,9 @@ const LOCALITY = LOCALITY_PIECES.map((r) => r.source).join('|');
 const LOCALITY_LINE = new RegExp(`^(?:${LOCALITY})$`, 'u');
 // A labelled block also accepts a lowercase locality. Allow another
 // field after the locality, even with words before its ID label.
-const BEFORE_FIELD = new RegExp(`^(?:${LOCALITY}|${UNIT}|${BOX})(?![\\p{L}\\p{N}])`, 'u');
+const BEFORE_FIELD = new RegExp(`^(?:${LOCALITY}|${UNIT}|${BOX}|${ES_UNIT})(?![\\p{L}\\p{N}])`, 'u');
+const BLOCK_TOWN = new RegExp(`^${TOWN}(?:,${SP}${US_REGION})?$`, 'iu');
+const BLOCK_FIELDS = new RegExp(NEXT_FIELD.source, 'gdiu');
 const BLOCK_LOCALITY = new RegExp(BEFORE_FIELD.source, 'iu');
 const UNIT_LINE = new RegExp(`^(?:${UNIT}|${BOX})$`, 'u');
 const TOWN_LINE = new RegExp(`^${TOWN}$`, 'u');
@@ -265,18 +267,45 @@ export function detectAddresses(text: string): AddressSpans {
     held.fill(1, s, e);
     places.push([s, e]);
   };
-  // A locality can share a continuation line with another field. Preserve
-  // an independently recognisable prefix and stop the block at the field.
+  // Check both sides of each field on a continuation line. Match only
+  // locality pieces, so a kept address cannot swallow a neighbouring ID.
   const endsAtField = (line: string, at: number, labelled = false): boolean => {
-    const field = NEXT_FIELD.exec(line);
-    if (!field) return false;
-    const value = field.indices?.groups?.value;
-    if (labelled && value && value[1] === line.length && value[1] - value[0] >= 2) {
-      fields.push([at + value[0], at + value[1]]);
+    let cursor = 0;
+    let town: [number, number] | undefined;
+    const locality = (end: number): void => {
+      const segment = line.slice(cursor, end);
+      const gap = /^[ \t,;:|/·–()-]*/u.exec(segment)![0].length;
+      const rest = bare(segment.slice(gap).trimEnd());
+      const start = at + cursor + gap;
+      const pattern = labelled ? BLOCK_LOCALITY : BEFORE_FIELD;
+      let length = 0;
+      // As on a street line, a building or unit can precede the postcode.
+      for (let pieces = 0; pieces < 4; pieces++) {
+        PIECE_GAP.lastIndex = length;
+        if (length && !PIECE_GAP.test(rest)) break;
+        const from = PIECE_GAP.lastIndex;
+        const part = pattern.exec(rest.slice(from));
+        if (!part) break;
+        length = from + part[0].length;
+      }
+      if (length) {
+        if (town) add(...town);
+        add(start, start + length);
+      }
+      // A reference can interrupt a town and its region or postcode.
+      town = labelled && !length && BLOCK_TOWN.test(rest) ? [start, start + rest.length] : undefined;
+    };
+    for (const field of line.matchAll(BLOCK_FIELDS)) {
+      if (field.index < cursor) continue;
+      locality(field.index);
+      const value = field.indices?.groups?.value;
+      cursor = value?.[1] ?? field.index + field[0].length;
+      if (labelled && value && value[1] - value[0] >= 2 && !/[\p{L}\p{N}]/u.test(line[cursor] ?? '')) {
+        fields.push([at + value[0], at + value[1]]);
+      }
     }
-    const prefix = bare(line.slice(0, field.index).trimEnd());
-    const part = (labelled ? BLOCK_LOCALITY : BEFORE_FIELD).exec(prefix)?.[0];
-    if (part) add(at, at + part.length);
+    if (!cursor) return false;
+    locality(line.length);
     return true;
   };
   const all = lines(text);
@@ -294,7 +323,12 @@ export function detectAddresses(text: string): AddressSpans {
     // part of an address. Each line is read by the block of the label above it only, so the work stays linear.
     for (let j = i + 1; j < all.length; j++) {
       const next = all[j] as Line;
-      if (next.content === '' || (FIELD_LINE.test(next.content) && !CARE_OF.test(next.content)) || LABEL_RE.test(next.content)) break;
+      if (next.content === '' || LABEL_RE.test(next.content)) break;
+      if (FIELD_LINE.test(next.content) && !CARE_OF.test(next.content)) {
+        // A final labelled ID can share its line with the locality.
+        if (NEXT_FIELD.exec(next.content)?.index === 0) block.push(next);
+        break;
+      }
       block.push(next);
     }
     let street = false;
@@ -421,7 +455,7 @@ export function addressPieces(value: string): AddressPiece[] {
     if (last && last.kind === kind && kind !== 'code') last.text += text;
     else out.push({ kind, text });
   };
-  const avenue = /^Gran[ \t]+V[ií]a(?=[ \t]+\p{L})/iu.exec(value);
+  const avenue = /^Gran[ \t]+V[ií]a(?=[ \t]+(?!n(?:º\.?|o\.)[ \t]*\d)\p{L})/iu.exec(value);
   if (avenue) {
     push('keep', avenue[0]);
     value = value.slice(avenue[0].length);
