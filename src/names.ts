@@ -376,3 +376,15 @@ export const CLOSINGS = `
   Un abrazo
   Abrazos
 `;
+
+/** Document labels cannot start a town in the preceding postal address. */
+export const ID_LABEL = [
+  String.raw`DNI`, String.raw`NIE`, String.raw`NIF`, String.raw`CIF`, String.raw`NSS`, String.raw`SSN(?:[ \t]+is\b)?`,
+  String.raw`(?:social security|seguridad social)(?:[ \t]+(?:number|n[º°o]\.?|número))?`,
+  String.raw`passport(?:[ \t]+(?:no\.?|number|#))?`, String.raw`pasaporte`,
+  String.raw`(?:driver'?s?[ \t]+)?licen[cs]e(?:[ \t]+(?:no\.?|number|#))`, String.raw`carn[eé]t?[ \t]+de[ \t]+conducir`,
+  String.raw`(?:tax|taxpayer|patient|member|customer|client|employee|policy|account)[ \t]+(?:id|no\.?|number|#)`,
+  String.raw`n(?:[º°o]\.?|[uú]mero)[ \t]+de[ \t]+(?:cliente|socio|p[oó]liza|cuenta|afiliaci[oó]n|expediente|historia|siniestro)`,
+  String.raw`póliza|poliza|N\.?H\.?C\.?|historia[ \t]+clínica|expediente|exp\.|siniestro|MRN`,
+  String.raw`(?:invoice|order|case|claim|ticket|reference|ref\.?|referencia|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
+].join('|');

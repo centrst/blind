@@ -9,7 +9,7 @@
  * read. Every pattern is bounded, so a long run of spaces costs no more than
  * a short one.
  */
-import { CLOSINGS } from './names.js';
+import { CLOSINGS, ID_LABEL } from './names.js';
 import { esc } from './match.js';
 
 /** `word` in either letter case, letter by letter, so the patterns keep `\p{Lu}` meaning upper case. */
@@ -77,7 +77,7 @@ const STREET_WORD = String.raw`(?:${WORD}|\d{1,3}(?:st|nd|rd|th))`;
  * a direction and a unit (`4417 Larkspur Hollow Rd Apt 2B`, `Flat 3, 12 Quillon Road`).
  * The number is not part of an amount, a decimal or a version (`$47.88`, `2.3`).
  */
-const EN_STREET = String.raw`(?<![\p{L}\p{N}.,$€£¥%/])(?:${UNIT},?${SP})?\d{1,6}[A-Za-z]?(?:[-/]\d{1,4}[A-Za-z]?)?${SP}(?:${DIRECTION}${SP})?(?:${STREET_WORD}${SP}){1,4}${EN_SUFFIX}\.?(?:${SP}${DIRECTION})?(?![\p{L}\p{N}])(?:,?${SP}${UNIT})?`;
+const EN_STREET = String.raw`(?<![\p{L}\p{N}.,$€£¥%/])(?:${UNIT},?${SP})?\d{1,6}[A-Za-z]?(?:[-/]\d{1,4}[A-Za-z]?)?${SP}(?:${DIRECTION}${SP})?(?:${STREET_WORD}${SP}){1,4}${EN_SUFFIX}\.?(?:${SP}${DIRECTION})?(?![\p{L}\p{N}])(?<apt>,?${SP}${UNIT})?`;
 
 const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${anyOf(['planta', 'piso'])}${SP}\d{1,2}|${ci('bajo')}|${ci('entlo')}\.?|${ci('ático')}|${ci('atico')})(?:${OPT_SP}-?${OPT_SP}[A-Za-z](?![\p{L}\p{N}])|${SP}(?:${ci('izqda')}|${ci('izq')}|${ci('dcha')}|${ci('dch')})\.?)?`;
 const ES_GAP = `(?:${OPT_SP},${OPT_SP}|${SP})`;
@@ -90,7 +90,7 @@ const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NA
  * A Spanish street line: a street type, its name, maybe `nº`, the number, and maybe a
  * floor and door (`Calle de los Tilos Altos 14, 3º B`, `C/ Mayor 3`, `calle del Olmo, 14`).
  */
-const ES_STREET = String.raw`(?<![\p{L}\p{N}])${ES_ROAD}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])(?:${ES_GAP}(?<unit>${ES_UNIT}))?`;
+const ES_STREET = String.raw`(?<![\p{L}\p{N}])${ES_ROAD}(?:${OPT_SP},)?${OPT_SP}(?:${ci('nº')}\.?${OPT_SP}|${ci('no')}\.${OPT_SP})?\d{1,4}[A-Za-z]?(?![\p{L}\p{N}])(?<unit>${ES_GAP}${ES_UNIT})?`;
 
 /** A box number in place of a street. */
 const BOX = String.raw`(?:P\.?[ \t]?O\.?${SP}${ci('Box')}|${ci('Apartado')}(?:${SP}${ci('de')}${SP}${ci('correos')})?)${SP}\d{1,6}(?![\p{L}\p{N}])`;
@@ -112,6 +112,7 @@ const LOCALITY_PIECES: RegExp[] = [
 /** A town alone, as a comma piece. */
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
+const NEXT_FIELD = new RegExp(`(?:${ID_LABEL})${SP}\\d`, 'iuy');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
@@ -122,6 +123,8 @@ function localityEnd(text: string, street: RegExpMatchArray): number {
     const gap = PIECE_GAP.exec(text);
     if (!gap) break;
     const from = end + gap[0].length;
+    NEXT_FIELD.lastIndex = from;
+    if (NEXT_FIELD.test(text)) break;
     let next = -1;
     for (const re of LOCALITY_PIECES) {
       re.lastIndex = from;
@@ -178,6 +181,8 @@ const POSTAL_LABEL_RE = new RegExp(
 export interface AddressSpans {
   /** Street lines, localities and postal codes, end exclusive. */
   places: Array<[number, number]>;
+  /** Shorter alternatives if a date, amount or phone starts in the optional tail. */
+  streets: Array<[number, number]>;
   /** The line of a labelled block above its street: a person or company the caller's detector context decides. */
   recipients: Array<[number, number]>;
 }
@@ -223,6 +228,7 @@ function streetLine(content: string): number {
 export function detectAddresses(text: string): AddressSpans {
   const places: Array<[number, number]> = [];
   const recipients: Array<[number, number]> = [];
+  const streets: Array<[number, number]> = [];
   const held = new Uint8Array(text.length);
   const add = (s: number, e: number): void => {
     // One character (a lone `3` under a label) is no address, and a later turn could not carry it: `known` refuses it.
@@ -314,6 +320,16 @@ export function detectAddresses(text: string): AddressSpans {
   for (const m of text.matchAll(STREET_RE)) {
     const end = localityEnd(text, m);
     add(m.index, end);
+    // Equal priority lets the longest surviving address win.
+    const street = m.index + m[0].length;
+    if (end > street) streets.push([m.index, street]);
+    const unit = m.groups?.unit ?? m.groups?.apt;
+    if (unit) {
+      streets.push([m.index, street - unit.length]);
+      // In "B2 12/03/2027", the date can take the second number.
+      const block = /[A-Za-z]\d{1,3}([ \t]+\d+)$/.exec(unit);
+      if (block) streets.push([m.index, street - block[1]!.length]);
+    }
     while (k < all.length && (all[k] as Line).start <= end) k++;
     // Only a street that ends its line has a locality on the lines below.
     if (k === 0 || k >= all.length || end < (ends[k - 1] as number)) continue;
@@ -332,7 +348,7 @@ export function detectAddresses(text: string): AddressSpans {
     add(s, e);
   }
   places.sort((a, b) => a[0] - b[0]);
-  return { places, recipients };
+  return { places, streets, recipients };
 }
 
 const KEEP_WORDS: ReadonlySet<string> = new Set(

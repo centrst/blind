@@ -7,7 +7,7 @@ import { alternativesMatcher, esc, flexAtoms, literalAtoms, matchAlternatives, s
 import { AFTER, BEFORE, edged, hangulAtWordStartOnly, unspaced } from './script.js';
 import { literalLongest, literalPresence } from './literal-index.js';
 import { TextLanguage } from './language.js';
-import { AT_SRC, CLOSINGS, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
+import { AT_SRC, CLOSINGS, COMMON_LABELS, COUNTRY_CODES, FUNCTION_WORDS, IBAN_LENGTHS, ID_LABEL, ORG_SUFFIX, PARTICLES, ROLE_WORDS, type Lang } from './names.js';
 import type { DetectContext, Detector, KnownKind, KnownValue, Span, UnenforcedKnown } from './types.js';
 import { BlindError, isBlindErrorKind, type BlindErrorKind } from './errors.js';
 import { matches } from './matches.js';
@@ -404,7 +404,7 @@ export const phoneDetector: Detector = {
 const ID_DIGITS_RE = /(?<![\p{L}\p{N}])(?:(?:19|20)\d{2}\/\d{5,}|(?<!_)\d{6,}(?!_))(?![\p{L}\p{N}])/gu;
 // After an underscore require a file extension, so variable names stay intact.
 const ID_ALNUM_RE = /(?<![\p{L}\p{N}])[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![\p{L}\p{N}])/gu;
-const FILE_EXTENSION = /\.(?:pdf|csv|docx?|xlsx?|txt|xml|zip|jpe?g|png|log|json|tiff?|webp|html?|rtf|od[ts])\b/i;
+const FILE_EXTENSION = /\.(?:pdf|csv|docx?|xlsx?|txt|xml|zip|jpe?g|png|log|json|tiff?|webp|html?|rtf|od[ts])\b(?!\.[a-z0-9])/i;
 const FILE_SUFFIX = new RegExp(String.raw`^(?:[_-][a-z0-9]+)*${FILE_EXTENSION.source}(?!\()`, 'i');
 const DATED_REFERENCE = /^\d{4}-\d{2}-\d{2}[/_-]\d{3,}(?![a-z0-9])/i;
 
@@ -585,16 +585,6 @@ const HONORIFIC_RE = new RegExp(
 const CARD_CODE = /(?<![\p{L}\p{N}])cv[vc]2?\b(?:[ \t]+(?:es|is))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4})(?![\p{L}\p{N}])/giud;
 const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3}[ \t]\d{3}|[a-z0-9]+(?:[-_/][a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
 const EXPIRY_RE = /(?<![\p{L}\p{N}])(?:expires|expir(?:y|ation)(?: date)?|exp\.?|valid thr(?:u|ough)|vencimiento|caduca|caducidad)(?:[ \t]*:)?[ \t]*(?<value>(?:0[1-9]|1[0-2])\/(?:\d{4}|\d{2}))(?![\p{L}\p{N}/])/giud;
-const ID_LABEL = [
-  String.raw`DNI`, String.raw`NIE`, String.raw`NIF`, String.raw`CIF`, String.raw`NSS`, String.raw`SSN(?:[ \t]+is\b)?`,
-  String.raw`(?:social security|seguridad social)(?:[ \t]+(?:number|n[º°o]\.?|número))?`,
-  String.raw`passport(?:[ \t]+(?:no\.?|number|#))?`, String.raw`pasaporte`,
-  String.raw`(?:driver'?s?[ \t]+)?licen[cs]e(?:[ \t]+(?:no\.?|number|#))`, String.raw`carn[eé]t?[ \t]+de[ \t]+conducir`,
-  String.raw`(?:tax|taxpayer|patient|member|customer|client|employee|policy|account)[ \t]+(?:id|no\.?|number|#)`,
-  String.raw`n(?:[º°o]\.?|[uú]mero)[ \t]+de[ \t]+(?:cliente|socio|p[oó]liza|cuenta|afiliaci[oó]n|expediente|historia|siniestro)`,
-  String.raw`póliza|poliza|N\.?H\.?C\.?|historia[ \t]+clínica|expediente|exp\.|siniestro|MRN`,
-  String.raw`(?:invoice|order|case|claim|ticket|reference|ref\.?|referencia|factura|pedido)(?:[ \t]+(?:no\.?|number|n[º°o]\.?))?`,
-].join('|');
 const LABELLED_ID_RE = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:${ID_LABEL})(?:[ \t]*(?:n[uú]mero|n[º°o]\.?|#))?(?:[ \t]*(?:[:.#=]|-(?=[ \t])))?[ \t]*(?=[a-z0-9])`,
   'giu',
@@ -603,7 +593,7 @@ const LABELLED_ID_RE = new RegExp(
 // each attachment makes a chain of filenames cost its length squared.
 const FIELD_START = new RegExp(String.raw`(?:${ID_LABEL}:|cv[vc]2?\b)`, 'iuy');
 const ID_WINDOW = 24;
-const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?=\d))[a-z0-9]+)*`, 'iuy');
+const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})(?:[_+#·–\-./]|:(?=\d{3})(?!\d+%))[a-z0-9]+)*`, 'iuy');
 const ID_GROUP = new RegExp(String.raw`(?!cv[vc]2\b|\d{1,2}:\d{2}\b)[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[-./][a-z0-9]+)*(?![\p{L}\p{N}])`, 'iuy');
 
 const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
@@ -1098,8 +1088,8 @@ function opensSentence(text: string, at: number): boolean {
 export const addressDetector: Detector = {
   name: 'address',
   detect(text) {
-    const { places, recipients } = detectAddresses(text);
-    const out: Span[] = places.map(([start, end]) => ({ start, end, kind: 'place', priority: PRIORITY.address }));
+    const { places, streets, recipients } = detectAddresses(text);
+    const out: Span[] = [...places, ...streets].map(([start, end]) => ({ start, end, kind: 'place', priority: PRIORITY.address }));
     for (const [start, end] of recipients) {
       const kind = namedKind(text.slice(start, end));
       if (kind && end - start >= 2) out.push({ start, end, kind, priority: PRIORITY.cue });
@@ -1445,7 +1435,12 @@ function knownEntry(k: KnownValue, carried: boolean): KnownEntry {
 function knownMatcher(known: KnownValue[], filtered: boolean, carried = false): Detector {
   checkKnown(known);
   const entries = known.map((k) => knownEntry(k, carried));
-  const span = (c: KnownEntry, start: number, end: number): Span => ({ start, end, kind: c.kind, priority: PRIORITY.known, ...(c.cased ? { meta: c.kind === 'place' ? LOCALITY : CARRIED_NAME } : {}) });
+  const span = (c: KnownEntry, start: number, end: number): Span => {
+    // An inferred town carried into a new turn is a bare mention. A fresh
+    // person or company cue can supply a longer name containing that town.
+    if (c.cased && c.kind === 'place') return { start, end, kind: c.kind, priority: PRIORITY.mention, meta: LOCALITY };
+    return { start, end, kind: c.kind, priority: PRIORITY.known, ...(c.cased ? { meta: CARRIED_NAME } : {}) };
+  };
   /** Per key space, each distinct key's entries and a finder over the distinct keys. */
   let index: Map<KeySpace, { owners: number[][]; find: (text: string) => Set<number> }> | undefined;
   const always = entries.flatMap((e, i) => (e.keys ? [] : [i]));
@@ -1745,9 +1740,11 @@ function separateFields(text: string, span: Span, fields: Map<number, number>): 
   let digits = 0;
   for (let i = span.start; i < span.end; i++) {
     if (/\d/.test(text[i]!)) digits++;
-    if (digits >= 3 && /[ :]/.test(text[i]!) && fields.has(i + 1)) {
+    if (digits < 3 || !/[ :.]/.test(text[i]!)) continue;
+    const end = fields.get(i + 1);
+    if (end && (text[i] !== '.' || end > span.end)) {
       span.end = i;
-      span.priority = PRIORITY.labelledReference;
+      if ((fields.get(span.start) ?? 0) < i) span.priority = PRIORITY.labelledReference;
       return;
     }
   }
@@ -1762,14 +1759,24 @@ function wholeReferences(text: string, spans: Span[]): Span[] {
       fields.set(s.start, Math.max(fields.get(s.start) ?? 0, s.end));
     }
   }
-  if (!fields.size && !spans.some((s) => s.priority === PRIORITY.labelledReference)) return spans;
+  if (!spans.some((s) => s.kind === 'id' && s.priority !== PRIORITY.id && s.priority !== PRIORITY.typedId)) return spans;
   let outer: Span | undefined;
+  let generic: Span | undefined;
   for (const s of spans.slice().sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (s.kind === 'id' && s.priority === PRIORITY.id && (!generic || s.end > generic.end)) generic = s;
     if (outer && s.end <= outer.end && (s.start > outer.start || s.end < outer.end)
       && (fields.get(s.start) === s.end || s.priority === PRIORITY.labelledReference)) {
       outer.priority = PRIORITY.labelledReference;
     }
     if (s.kind !== 'id' || (s.priority !== PRIORITY.known && s.priority !== PRIORITY.labelledId && s.priority !== PRIORITY.labelledReference)) continue;
+    // A repeated or listed id can be just part of a longer id. Keep
+    // the whole token, except for filename tags such as "file-" and "-2".
+    if (generic && s.end <= generic.end && generic.priority! < s.priority!) {
+      const file = FILE_SUFFIX.test(text.slice(generic.end, generic.end + 80))
+        && /^(?:[a-z]+-)*$/i.test(text.slice(generic.start, s.start))
+        && /^(?:-(?:[a-z]{2,}|\d{1,2}))*$/i.test(text.slice(s.end, generic.end));
+      if (!file) generic.priority = s.priority;
+    }
     if ((fields.get(s.start) ?? 0) >= s.end) continue;
     if (s.priority === PRIORITY.labelledId && fields.size) separateFields(text, s, fields);
     if ((!outer || s.end > outer.end) && !/\s/.test(text.slice(s.start, s.end))) outer = s;

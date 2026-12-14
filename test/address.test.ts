@@ -261,8 +261,7 @@ describe('postal addresses', () => {
     expect(r.leaks.ok).toBe(true);
   });
 
-  it('C59: an address left in the blind text, with its house number outside what blind wrote, is a place hit by offset, never by value', () => {
-    // A caller's detector that claims the unit at a higher priority, so the address span loses the overlap.
+  it('C59: a caller claiming the unit still leaves the street protected', () => {
     const unit: Detector = {
       name: 'unit',
       detect: (text) => {
@@ -271,8 +270,24 @@ describe('postal addresses', () => {
       },
     };
     const r = blind([RECEIPT], { seed: 'left', now: NOW, detectors: [unit] });
+    expect(r.texts[0]).not.toContain('4417 Larkspur');
+    expect(r.leaks.ok).toBe(true);
+    expect(unblind(r.texts[0]!, r.mapping).text).toBe(RECEIPT);
+  });
+
+  // An overlap inside the street defeats both the full and shorter address.
+  const word: Detector = {
+    name: 'word',
+    detect: (text) => {
+      const at = text.indexOf('Hollow');
+      return at < 0 ? [] : [{ start: at, end: at + 6, kind: 'person', priority: 99 }];
+    },
+  };
+
+  it('C59: an address left in the blind text, with its house number outside what blind wrote, is a place hit by offset, never by value', () => {
+    const r = blind([RECEIPT], { seed: 'left', now: NOW, detectors: [word] });
     const out = r.texts[0] as string;
-    expect(out).toContain('4417 Larkspur Hollow Rd Apt');
+    expect(out).toContain('4417 Larkspur');
     expect(r.leaks.ok).toBe(false);
     const hit = r.leaks.hits.find((h) => h.kind === 'place');
     expect(hit).toEqual({ kind: 'place', textIndex: 0, offset: out.indexOf('4417') });
@@ -280,29 +295,15 @@ describe('postal addresses', () => {
   });
 
   it('C59: a kept span is not an address left behind, but the street around it still is', () => {
-    const unit: Detector = {
-      name: 'unit',
-      detect: (text) => {
-        const at = text.indexOf('Apt 2B');
-        return at < 0 ? [] : [{ start: at, end: at + 6, kind: 'id', priority: 99 }];
-      },
-    };
-    const r = blind(['Send it to 4417 Larkspur Hollow Rd Apt 2B.'], { seed: 'kept', now: NOW, detectors: [unit], keep: ['id'] });
+    const r = blind(['Send it to 4417 Larkspur Hollow Rd Apt 2B.'], { seed: 'kept', now: NOW, detectors: [word], keep: ['person'] });
     expect(r.texts[0]).toBe('Send it to 4417 Larkspur Hollow Rd Apt 2B.');
     expect(r.leaks.hits).toEqual([{ kind: 'place', textIndex: 0, offset: 11 }]);
   });
 
   it('C59: an address left with a full-width house number is a place hit too, as detection reads the folded text', () => {
-    const unit: Detector = {
-      name: 'unit',
-      detect: (text) => {
-        const at = text.indexOf('Apt 2B');
-        return at < 0 ? [] : [{ start: at, end: at + 6, kind: 'id', priority: 99 }];
-      },
-    };
-    const r = blind(['Send it to ４４１７ Larkspur Hollow Rd Apt 2B.'], { seed: 'wide', now: NOW, detectors: [unit] });
+    const r = blind(['Send it to ４４１７ Larkspur Hollow Rd Apt 2B.'], { seed: 'wide', now: NOW, detectors: [word] });
     const out = r.texts[0] as string;
-    expect(out).toContain('４４１７ Larkspur Hollow Rd');
+    expect(out).toContain('４４１７ Larkspur');
     expect(r.leaks.ok).toBe(false);
     expect(r.leaks.hits).toContainEqual({ kind: 'place', textIndex: 0, offset: out.indexOf('４４１７') });
   });

@@ -27,6 +27,10 @@ const documents = [
   'Ref: |AB12 3456|: paid',
   'Ref: |QZ-17 842|: paid',
   'Order |4512| 12:30',
+  'Order:|4512|:12:30 PM',
+  'Order:|4512|:30%',
+  'Order:|4512|:2 copies',
+  'Ref: |AC.log.842|',
   '|Gran Vía 14, piso 3, puerta 19, CP 28471 Valdoria|',
   'Policy number: |4512 7781 9921| copies',
   'Ref: |4512 3456| 2 copies',
@@ -257,7 +261,7 @@ it('C2: keeps the street type, door label and a valid expiry month in fakes', ()
   expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
 });
 
-it('C21: a matching mailbox can still share its word when the greeting arrives later', () => {
+it('C21: a matching mailbox allows the same person draw at seed 278', () => {
   const address = 'orvane@larkholt.example';
   const first = blind([address], { seed: '278' });
   const result = blind(['Hello Orvane,', address], { mapping: first.mapping });
@@ -481,4 +485,68 @@ it('C2: a phone with an international prefix wins over its local number and a re
   expect(result.texts[0]).toMatch(/^Ref: 0034 /);
   expect(result.mapping.pairs).toContainEqual({ kind: 'phone', real: phone, fake: result.texts[0]!.slice(5) });
   expect(result.leaks.ok).toBe(true);
+});
+
+it('C2: a repeated or listed id cannot expose the rest of a longer reference', () => {
+  const texts = ['Ref: AB1234', 'Use AB1234/ZQ98765.', 'file_AB1234/ZQ98765.pdf', 'file_AB1234-2.pdf', 'file-AB1234-final.pdf', 'Use AB1234/X.'];
+  for (const known of [[], [{ kind: 'id' as const, value: 'AB1234' }]]) {
+    const result = blind(texts, { seed: '42', replaceWith: 'placeholder', known });
+    expect(result.texts).toEqual([
+      'Ref: [REDACTED_ID_1]', 'Use [REDACTED_ID_2].', 'file_[REDACTED_ID_2].pdf',
+      'file_[REDACTED_ID_1]-2.pdf', 'file-[REDACTED_ID_1]-final.pdf', 'Use [REDACTED_ID_3].',
+    ]);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it('C2: a full stop separates a phone and the following date even after a label', () => {
+  const texts = ['Order: 781459837.19 March 2027'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder', dateOrder: 'dmy' });
+  expect(result.texts).toEqual(['Order: [REDACTED_PHONE_1].[REDACTED_DATE_1]']);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C21: a carried town cannot displace a newly identified person or company', () => {
+  const first = blind(['Office: Valdoria'], { seed: '42', replaceWith: 'placeholder' });
+  const texts = ['Patient: Nara Valdoria', 'Sra. Nara Valdoria', 'Issued to Nara Valdoria.', 'Valdoria Asesores S.L.', 'Office: Valdoria'];
+  const result = blind(texts, { mapping: first.mapping });
+  expect(result.texts).toEqual([
+    'Patient: [REDACTED_PERSON_1]', 'Sra. [REDACTED_PERSON_1]', 'Issued to [REDACTED_PERSON_1].',
+    '[REDACTED_ORG_1]', 'Office: [REDACTED_PLACE_1]',
+  ]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each([
+  ['Calle Brumalta 11, Presupuesto 12500 EUR', '[REDACTED_PLACE_1], Presupuesto [REDACTED_AMOUNT_1] EUR'],
+  ['Calle Brumalta 11, piso 3 950 EUR', '[REDACTED_PLACE_1], piso [REDACTED_AMOUNT_1] EUR'],
+  ['Calle Brumalta 11 B2 12/03/2027', '[REDACTED_PLACE_1] [REDACTED_DATE_1]'],
+  ['Calle Brumalta 11 A2 781 459 837', '[REDACTED_PLACE_1] [REDACTED_PHONE_1]'],
+  ['Calle Brumalta 11, 3º, Pedido 28471', '[REDACTED_PLACE_1], Pedido [REDACTED_ID_1]'],
+  ['77 Palefinch Road Apt 3 950 USD', '[REDACTED_PLACE_1] Apt [REDACTED_AMOUNT_1] USD'],
+])('C2: another field cannot displace the street in %s', (text, expected) => {
+  const result = blind([text], { seed: '42', replaceWith: 'placeholder', dateOrder: 'dmy' });
+  expect(result.texts).toEqual([expected]);
+  expect(result.leaks.ok).toBe(true);
+  expect(unblind(result.texts[0]!, result.mapping).text).toBe(text);
+});
+
+it.each([
+  ['DNI: 12345678Z', ' 2027-03-19'],
+  ['DNI:12345678Z', ':2027-03-19'],
+  ['Ref: 192.0.2.1', ' 2027-03-19'],
+  ['Ref: 781 459 837', ' 50 EUR'],
+  ['Order: 2027-03-19', ' 50 EUR'],
+])('C2: %s keeps its typed fake beside %s', (field, next) => {
+  const texts = [field + next, field];
+  const result = blind(texts, { seed: '42' });
+  const alone = blind([field], { seed: '42' }).texts[0]!;
+  expect(alone).not.toBe(field);
+  expect(result.texts[0]!.startsWith(alone)).toBe(true);
+  expect(result.texts[1]).toBe(alone);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
 });
