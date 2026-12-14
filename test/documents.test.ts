@@ -4,8 +4,8 @@ import { blind, unblind } from '../src/index.js';
 // Mark both edges. A surviving floor or door fails even when the street disappeared.
 const documents = [
   'emitida a |Marina Beltran Duarte|.',
-  'con domicilio en |Gran Via Pintores de Ejemplo, 8 B12 345, 08000 Barcelona|',
-  'Re: Contrato |Gran Via Pintores de Ejemplo 8, 3º, 14ª Barcelona|',
+  'con domicilio en |Gran Via Pintores de Ejemplo, 8 B12 345, 08000 Brumavela|',
+  'Re: Contrato |Gran Via Pintores de Ejemplo 8, 3º, 14ª Brumavela|',
   'el numero de confrimacion es: |482|',
   'el número de confirmación es: |482|',
   'CVV: |482|',
@@ -17,6 +17,15 @@ const documents = [
   'Confirmation number: |AB12CD|',
   'Código de confirmación: |X7K9|',
   'Expiry date: |04/29|',
+  'Expiration date: |04/29|',
+  'Card no. 4832, expires |04/29|.',
+  'Card ending 4242. Expires |04/29|.',
+  'Tarjeta: ****4242\nCaduca: |04/29|',
+  'Historia clínica NHC:|4512|',
+  'Ref: |4 5 1 2|',
+  'Ref: |AB1234_CD5678|_copy.pdf',
+  'Factura_|2027-03-19_927|.pdf',
+  '|Calle Brumalta 71, 3º B| Tel.',
   'Card expires |04/29|. The offer expires 12/31.',
   'Ref: |2027-03-19/927|_final_copy.png',
   'Ref: |2027-03-19/927|_final2.png',
@@ -107,6 +116,8 @@ it('C2: leaves unrelated numbers, technical names and incomplete cues intact', (
     'Gran Vía sin número',
     'La Gran Via tiene 13 carriles',
     'Gran Via 2027',
+    'Gran Vía, 2027',
+    'ratio 2000/50000',
     'Calle abierta 13 días',
     'CVV required',
     'CVV: 12',
@@ -140,6 +151,8 @@ it('C2: leaves unrelated numbers, technical names and incomplete cues intact', (
     'IMG_20261214.jpg',
     'Location: Remote',
     'Office: Front Desk',
+    'Location: Building 4',
+    'Oficina de Correos',
     'Office: Human Resources',
     'Office: Monday to Friday',
     'Location: Hybrid',
@@ -288,4 +301,59 @@ it('C2: a calendar word, browser or meeting format beside a date is not a town',
 it('C2: dotted ordinal markers survive in the fake address', () => {
   const result = blind(['Avenida del Mirador 17, 6.º, 14.ª Albaria'], { seed: '42' });
   expect(result.texts[0]).toMatch(/\d\.º, \d{2}\.ª /);
+});
+
+it.each(['@', '%40'])('C21: the matching mailbox in a link still owns its fake with %s', (at) => {
+  const link = `https://app.larkholt.example/invite?email=orvane${at}larkholt.example`;
+  const first = blind([link], { seed: '278' });
+  const result = blind(['Hello Orvane,', 'orvane@second.example', link], { mapping: first.mapping });
+  const name = result.texts[0]!.slice(6, -1).toLowerCase();
+  expect(first.texts[0]).toContain(`=${name}${at}`);
+  expect(result.texts[1]!.split('@')[0]).toBe(name);
+  expect(result.texts[2]).toBe(first.texts[0]);
+  expect(unblind(result.texts[2]!, result.mapping).text).toBe(link);
+});
+
+it.each(['2027-03-19/927', 'AB1234_CD5678'])('C2: copy counts and filename fragments do not split %s', (value) => {
+  const texts = [`Ref: ${value} 2 copies`, `See ${value}.`, `file_${value}_copy.pdf`, `file_${value}-2.pdf`];
+  for (const known of [[], [{ kind: 'id' as const, value }]]) {
+    const result = blind(texts, { seed: '42', replaceWith: 'placeholder', known });
+    expect(result.texts).toEqual(texts.map((t) => t.replace(value, '[REDACTED_ID_1]')));
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
+});
+
+it('C2: a surname shared with a labelled town does not expose the rest of the town', () => {
+  const texts = ['Patient: Nara Valdoria', 'Office: Valdoria Heights', 'Visit Valdoria Heights.'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(['Patient: [REDACTED_PERSON_1]', 'Office: [REDACTED_PLACE_1]', 'Visit [REDACTED_PLACE_1].']);
+  expect(result.leaks.ok).toBe(true);
+});
+
+it('C2: a second field written without a space after the colon does not expose its neighbour', () => {
+  const texts = ['Order: 4512 Tel:781234567', 'Order: 4512 Date:2027-03-19', 'Ref: VX_784 CVV:482', 'file_VX_784.pdf'];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual([
+    'Order: [REDACTED_ID_1] Tel:[REDACTED_PHONE_1]', 'Order: [REDACTED_ID_1] Date:[REDACTED_DATE_1]',
+    'Ref: [REDACTED_ID_2] CVV:[REDACTED_ID_3]', 'file_[REDACTED_ID_2].pdf',
+  ]);
+  expect(result.leaks.ok).toBe(true);
+});
+
+it('C21: carried short numbers match exact fields, including in delimited rows', () => {
+  const first = blind(['CVV: 482', 'Expiry date: 04/29', 'Ref: 4512'], { seed: '42', replaceWith: 'placeholder' });
+  const prose = ['Build 4.8.2, 48.2 kg, score 4-8-2.', 'See lines 04-29. Ratio 04.29. Code 0429.', 'Payment due 48/2.'];
+  const texts = [...prose, 'x,4512,7', 'el 4512/2026', 'row,482,04/29'];
+  const result = blind(texts, { mapping: first.mapping });
+  expect(result.texts).toEqual([...prose, 'x,[REDACTED_ID_3],7', 'el [REDACTED_ID_3]/2026', 'row,[REDACTED_ID_1],[REDACTED_ID_2]']);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C2: a town is found again as a capitalised word, leaving other words alone', () => {
+  const sentence = 'From the clearing, past the clearings.';
+  const result = blind(['Office: Clearing', sentence, 'Visit Clearing.'], { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(['Office: [REDACTED_PLACE_1]', sentence, 'Visit [REDACTED_PLACE_1].']);
+  expect(result.leaks.ok).toBe(true);
 });

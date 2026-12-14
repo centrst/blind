@@ -20,7 +20,7 @@ export interface Original {
   /** A two-letter part of a known full name ("Li" of "Li Na"): a copy in lower case counts too, unless the language of the text there writes it as a word. */
   lowerCase?: boolean;
   /**
-   * A name or company carried from an earlier turn and not in `known`: a copy
+   * A name or company carried from an earlier turn, or an inferred town: a copy
    * counts where it is written with a capital, as detection finds it again. A
    * copy all in lower case is an ordinary word there (`work`, once a sender was
    * called `Work From Home`).
@@ -150,13 +150,13 @@ interface FlexValue {
   chars: string;
   colon: boolean;
   match: Matcher;
-  carriedNumber: boolean;
+  carriedNumber: string | undefined;
 }
 
 /** `o` is one more original under the rule `w`: the rule takes the widest of what its originals ask for. */
 function widen(w: WordValue | FlexValue, o: Original): void {
   if (w.rule === 'flex') {
-    if (!o.carried) w.carriedNumber = false;
+    if (!o.carried) w.carriedNumber = undefined;
     return;
   }
   if (o.lowerCase) w.lowerCase = true;
@@ -196,7 +196,7 @@ function prepare(all: Original[], deny: string[]): Prepared {
           continue;
         }
         const match = alternativesMatcher([flexAtoms([...f.chars], flexSep(f.colon))], '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
-        const carriedNumber = !!o.carried && o.kind === 'id' && SHORT_NUMBER.test(o.value);
+        const carriedNumber = o.carried && o.kind === 'id' && SHORT_NUMBER.test(o.value) ? o.value : undefined;
         const v: FlexValue = { rule: 'flex', kind: o.kind, ...f, match, carriedNumber };
         seen.set(k, v);
         rules.set(rule, v);
@@ -307,7 +307,10 @@ function scan(input: LeakInput, prep: Prepared): LeakReport {
 
     const matches = findWords(hay);
     for (const { index, match, carriedNumber } of flexible) {
-      const offsets = match(out).filter(([a, b]) => !carriedNumber || !numberPart(out, a, b)).map(([offset]) => offset);
+      // As in detection, a carried short code is literal. A version
+      // such as 4.8.2 is not another copy of 482.
+      const offsets = match(out).filter(([a, b]) => !carriedNumber ||
+        (out.slice(a, b) === carriedNumber && !numberPart(out, a, b))).map(([offset]) => offset);
       if (offsets.length) matches.set(index, offsets);
     }
     // Keep the report's original rule order, then occurrence order within each rule.
@@ -318,7 +321,7 @@ function scan(input: LeakInput, prep: Prepared): LeakReport {
         continue;
       }
       for (const i of offsets) {
-        if (!hasEdges(hay, w.n, i, w.wholeWord)) continue;
+        if (!hasEdges(hay, w.n, i, w.wholeWord || (w.kind === 'place' && w.cased))) continue;
         const end = at(i + w.n.length - 1) + 1;
         const slice = w.lowerCase || w.cased || w.exact !== undefined ? out.slice(at(i), end) : '';
         if (w.cased && lowerCased(slice)) continue;

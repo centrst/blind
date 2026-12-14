@@ -1850,10 +1850,15 @@ export class Surrogates {
           this.rememberMailbox(real, fake);
           if (!this.memo.has(`email|${real.toLowerCase()}`)) this.memo.set(`email|${real.toLowerCase()}`, fake);
           break;
-        case 'url':
-          for (const m of decodeLink(fake).text.matchAll(EMAIL_IN_LINK)) this.rememberMailbox('', m[1]!);
+        case 'url': {
+          // A mailbox can share its word only when the link preserves the mailbox slots.
+          const locals = (url: string): string[] => Array.from(decodeLink(url).text.matchAll(EMAIL_IN_LINK), (m) => m[1]!);
+          const before = locals(real);
+          const after = locals(fake);
+          after.forEach((word, i) => this.rememberMailbox(before.length === after.length ? before[i]! : '', word));
           if (!this.memo.has(`url|${real}`)) this.memo.set(`url|${real}`, fake);
           break;
+        }
         case 'phone': {
           const r = Surrogates.phoneParts(real);
           const f = Surrogates.phoneParts(fake);

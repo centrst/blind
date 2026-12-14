@@ -405,7 +405,7 @@ const ID_DIGITS_RE = /(?<![\p{L}\p{N}])(?:(?:19|20)\d{2}\/\d{5,}|(?<!_)\d{6,}(?!
 // After an underscore require a file extension, so variable names stay intact.
 const ID_ALNUM_RE = /(?<![\p{L}\p{N}])[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![\p{L}\p{N}])/gu;
 const FILE_EXTENSION = /\.(?:pdf|csv|docx?|xlsx?|txt|xml|zip|jpe?g|png|log|json|tiff?|webp|html?|rtf|od[ts])\b/i;
-const FILE_SUFFIX = new RegExp(String.raw`^(?:_[a-z0-9]+)*${FILE_EXTENSION.source}`, 'i');
+const FILE_SUFFIX = new RegExp(String.raw`^(?:[_-][a-z0-9]+)*${FILE_EXTENSION.source}(?!\()`, 'i');
 const DATED_REFERENCE = /^\d{4}-\d{2}-\d{2}[/_-]\d{3,}(?![a-z0-9])/i;
 
 /** A git object name: lower-case hex of an abbreviated or full SHA-1 or SHA-256, with a letter that has digits on both sides. */
@@ -515,11 +515,16 @@ export const idDetector: Detector = {
       const end = start + t.length;
       if (!/\d/.test(t)) continue;
       const filename = text[start - 1] === '_' || text[end] === '_';
-      if (filename && !FILE_SUFFIX.test(text.slice(end, end + 80))) continue;
-      if (filename && DATED_REFERENCE.test(t)) {
-        out.push({ start, end, kind: 'id', priority: PRIORITY.labelledReference });
-        continue;
+      // An underscore can separate the date from the serial as well as
+      // the file name from the reference. Stop before copy numbers.
+      if (/^\d{4}-\d{2}-\d{2}/.test(t)) {
+        const dated = DATED_REFERENCE.exec(text.slice(start, end + 80))?.[0];
+        if (dated && FILE_SUFFIX.test(text.slice(start + dated.length, start + dated.length + 80))) {
+          out.push({ start, end: start + dated.length, kind: 'id', priority: PRIORITY.labelledReference });
+          continue;
+        }
       }
+      if (filename && !FILE_SUFFIX.test(text.slice(end, end + 80))) continue;
       if (filename && /^(?:19|20)\d{6}$/.test(t) && validDay(t.slice(0, 4), t.slice(4, 6), t.slice(6))) continue;
       if (technical(text, start, end)) {
         tech.push([start, end]);
@@ -534,6 +539,7 @@ export const idDetector: Detector = {
     const digitsInTech = insideOf(tech);
     for (const m of text.matchAll(ID_DIGITS_RE)) {
       if (digitsInTech(m.index, m.index + m[0].length)) continue;
+      if (m[0].includes('/') && /\b(?:ratio|score|stock)[: \t]+$/i.test(text.slice(Math.max(0, m.index - 16), m.index))) continue;
       out.push({ start: m.index, end: m.index + m[0].length, kind: 'id', priority: PRIORITY.id });
     }
     return out.concat(alphanumeric);
@@ -578,7 +584,7 @@ const HONORIFIC_RE = new RegExp(
 // Card codes are numeric. Confirmation codes can also mix letters and digits.
 const CARD_CODE = /(?<![\p{L}\p{N}])cv[vc]2?\b(?:[ \t]+(?:es|is))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3,4})(?![\p{L}\p{N}])/giud;
 const CONFIRMATION_CODE = /(?<![\p{L}\p{N}])(?:(?:confirmation|verification)[ \t]+(?:number|code)|(?:conf(?:ir|ri)ma|verifica)ci[oó]n)\b(?:[ \t]+(?:es|is|n[º°o]\.?|n[uú]mero))?(?:[ \t]*[:#=-])?[ \t]*(?<value>\d{3}[ \t]\d{3}|[a-z0-9]+(?:[-_/][a-z0-9]+)*)(?![\p{L}\p{N}])/giud;
-const EXPIRY_RE = /(?<![\p{L}\p{N}])(?:expires|expiry(?: date)?|exp\.?|valid thr(?:u|ough)|vencimiento|caduca|caducidad)(?:[ \t]*:)?[ \t]*(?<value>(?:0[1-9]|1[0-2])\/(?:\d{4}|\d{2}))(?![\p{L}\p{N}/])/giud;
+const EXPIRY_RE = /(?<![\p{L}\p{N}])(?:expires|expir(?:y|ation)(?: date)?|exp\.?|valid thr(?:u|ough)|vencimiento|caduca|caducidad)(?:[ \t]*:)?[ \t]*(?<value>(?:0[1-9]|1[0-2])\/(?:\d{4}|\d{2}))(?![\p{L}\p{N}/])/giud;
 const ID_LABEL = [
   String.raw`DNI`, String.raw`NIE`, String.raw`NIF`, String.raw`CIF`, String.raw`NSS`, String.raw`SSN(?:[ \t]+is\b)?`,
   String.raw`(?:social security|seguridad social)(?:[ \t]+(?:number|n[º°o]\.?|número))?`,
@@ -595,6 +601,8 @@ const LABELLED_ID_RE = new RegExp(
 );
 // Stop at the extension during the scan. Reading past it and then restarting at
 // each attachment makes a chain of filenames cost its length squared.
+const FIELD_START = new RegExp(String.raw`(?:${ID_LABEL}:|cv[vc]2?\b)`, 'iuy');
+const DIGIT_GROUP = /\d{1,6}[a-z]?(?![\p{L}\p{N}]|[./-]\d)/iuy;
 const ID_TOKEN = new RegExp(String.raw`[a-z0-9]+(?:(?!${FILE_EXTENSION.source})[_+:#·–\-./][a-z0-9]+)*`, 'iuy');
 
 const LOGIN_CUE = /(?<![\p{L}\p{N}])(?:(?:username|usuario|login|skype|telegram)[ \t]*:[ \t]*|log[ \t]+in[ \t]+as[ \t]+)(?<value>@?(?:live:\.cid\.)?[A-Za-z0-9_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*)(?![\p{L}\p{N}@])/giud;
@@ -615,7 +623,7 @@ function securityCodes(text: string, out: Span[]): void {
   }
   for (const m of text.matchAll(EXPIRY_RE)) {
     // A standalone "expires" can introduce a month/day, as in an offer.
-    if (/^(?:expires|caduca|exp\.?\b)/i.test(m[0]) && !/\b(?:card|tarjeta|cv[vc]2?)\b[^.!?\n]*$/i.test(text.slice(Math.max(0, m.index - 80), m.index))) continue;
+    if (/^(?:expires|caduca|exp\.?\b)/i.test(m[0]) && !/\b(?:card|tarjeta|cv[vc]2?|visa|mastercard)\b(?:[ \t]+no\.)?[^.!?\n]*(?:[.!?\n]\s*)?$/i.test(text.slice(Math.max(0, m.index - 80), m.index))) continue;
     const [start, end] = m.indices!.groups!.value!;
     out.push({ start, end, kind: 'id', priority: PRIORITY.labelledId });
   }
@@ -627,7 +635,7 @@ function fileReference(raw: string, digits: number): string {
   if (dated) return dated[0];
   let cut = raw.length;
   for (const part of raw.split('_').reverse()) {
-    if (!/^[a-z][a-z0-9]*$/i.test(part)) break;
+    if (!/^[a-z]+\d?$/i.test(part)) break;
     digits -= part.match(/\d/g)?.length ?? 0;
     if (digits < 3) break;
     cut -= part.length + 1;
@@ -641,23 +649,25 @@ function labelledIds(text: string, out: Span[]): void {
   for (const label of text.matchAll(LABELLED_ID_RE)) {
     const start = label.index + label[0].length;
     if (start < readUntil) continue;
-    let end = start;
-    let digits = 0;
-    // Allow digit groups within the label window and finish the last token,
-    // even for a long UUID. Stop before prose or the next field.
-    for (let at = start; at < start + 24; at = end + 1) {
-      ID_TOKEN.lastIndex = at;
-      const token = ID_TOKEN.exec(text)?.[0];
-      if (!token || /^cv[vc]2\b/i.test(token)) break;
-      const count = token.match(/\d/g)?.length ?? 0;
-      readUntil = at + token.length;
-      if (!count) break;
-      digits += count;
-      end = at + token.length;
-      if (text[end] !== ' ') break;
+    FIELD_START.lastIndex = start;
+    if (FIELD_START.test(text)) continue;
+    ID_TOKEN.lastIndex = start;
+    const token = ID_TOKEN.exec(text)?.[0];
+    if (!token) continue;
+    readUntil = start + token.length;
+    let end = readUntil;
+    // Only numeric groups extend a token across a space ("123 45 6789").
+    // A neighbouring date or "Tel:..." starts a different field.
+    if (/^\d+$/.test(token)) {
+      while (text[end] === ' ' && end + 1 < start + 24) {
+        DIGIT_GROUP.lastIndex = end + 1;
+        if (!DIGIT_GROUP.test(text)) break;
+        end = DIGIT_GROUP.lastIndex;
+      }
     }
-    if (digits < 3) continue;
     const raw = text.slice(start, end);
+    const digits = raw.match(/\d/g)?.length ?? 0;
+    if (digits < 3) continue;
     const file = FILE_EXTENSION.exec(text.slice(end, end + 7))?.index === 0;
     const value = file ? fileReference(raw, digits) : raw;
     if (/^\d{1,2}:\d{2}$/.test(value)) continue;
@@ -729,6 +739,7 @@ const TITLE_FIRST = new RegExp(String.raw`^(?:${HONORIFIC})(?![\p{L}])`, 'u');
 const LINE_LEAD = /^[ \t]*(?:>[ \t]*)*/;
 
 // Location labels stand on their own. A preposition also needs a date after the town.
+export const LOCALITY = Object.freeze({ locality: true });
 const CALENDAR_WORDS = new Set([...EN_MONTHS, ...ES_MONTHS, ...WEEKDAYS]);
 const LOCATION_FIELDS = phrases('City\nTown\nOffice\nLocation\nCiudad\nLocalidad\nUbicación\nUbicacion');
 const LOCATION_CUES = phrases('Oficina de\nOficina tributaria de\nRevenue office of\nTax office of\nAyuntamiento de\nLocated in\nEstamos en\nShips to\nClinic in\nObra en\nObra de');
@@ -745,8 +756,10 @@ function localities(text: string, spans: Span[]): string[] {
   for (const m of text.matchAll(LOCALITY_RE)) {
     const [start, end] = m.indices!.groups!.town!;
     taken ??= coverage(spans, text.length);
-    if (covered(taken, start, end)) continue;
     const town = m.groups!.town!;
+    // Preserve a recipient's identity, but a shared surname alone should
+    // not block a full labelled town.
+    if (covered(taken, start, end) && (m.groups!.weak || runWords(town).every(({ at }) => taken![start + at]))) continue;
     if (CALENDAR_WORDS.has(foldWord(town)) || !personRun(town)) continue;
     if (m.groups!.weak) {
       if (/^(?:Person|English|Spanish|Español|Inglés|Python|Windows|Chrome|Safari|Firefox|Edge)$/i.test(town)) continue;
@@ -757,7 +770,7 @@ function localities(text: string, spans: Span[]): string[] {
       dates ??= new Set(spans.filter((s) => s.kind === 'date').map((s) => s.start));
       if (!dates.has(dated.lastIndex)) continue;
     }
-    if (!/\b(?:remote|remotely|online|virtual|main|closed|open|headquarters|legal|finance|marketing|room|suite|required|office|recursos|resources|hybrid|zoom)\b/iu.test(town)) {
+    if (!/\b(?:remote|remotely|online|virtual|main|closed|open|headquarters|legal|finance|marketing|room|suite|required|office|recursos|resources|hybrid|zoom|building|engineering|correos|empleo)\b/iu.test(town)) {
       out.push(town);
     }
   }
@@ -774,8 +787,8 @@ function repeatLocalities(texts: string[], found: Span[][]): void {
   texts.forEach((text, i) => {
     const sk = skeleton(text);
     const copies = find(sk.text).map(([a, b]) => ({
-      start: sk.from[a]!, end: pastMarks(text, sk.from[b - 1]! + 1), kind: 'place' as const, priority: PRIORITY.mention - 1,
-    }));
+      start: sk.from[a]!, end: pastMarks(text, sk.from[b - 1]! + 1), kind: 'place' as const, priority: PRIORITY.mention, meta: LOCALITY,
+    })).filter(({ start, end }) => !lowerCased(text.slice(start, end)));
     if (copies.length) found[i] = resolveSpans([...found[i]!, ...copies]);
   });
 }
@@ -972,7 +985,7 @@ export const cueDetector: Detector = {
       const names = [...m.groups!.name!.matchAll(CUE_RUN_RE)];
       for (const name of names) {
         if (names.length === 1 && !/\s/.test(name[0])) continue;
-        if (TITLE_FIRST.test(name[0]) || /\b(?:resources|citizens|departments?|recursos|ciudadanos|hacienda)\b/i.test(name[0])) continue;
+        if (TITLE_FIRST.test(name[0]) || /\b(?:resources|citizens|departments?|recursos|ciudadanos|hacienda|dirección|petición)\b/i.test(name[0])) continue;
         named(m.indices!.groups!.name![0] + name.index, name[0]);
       }
     }
@@ -1727,7 +1740,12 @@ export const SHORT_NUMBER = /^(?:\d{1,4}|\d{2}\/\d{2,4})$/;
 
 /** A repeated number must not be a piece of a decimal, percentage, version or longer number. */
 export function numberPart(text: string, start: number, end: number): boolean {
-  return /\d[.,/]$/.test(text.slice(Math.max(0, start - 2), start)) || /^(?:%|[.,/]\d)/.test(text.slice(end, end + 2));
+  // Commas and slashes delimit fields and references. An expiry within
+  // a longer slash date is the exception.
+  const around = text.slice(Math.max(0, start - 2), start);
+  const next = text.slice(end, end + 2);
+  return /\d\.$/.test(around) || /^(?:%|\.\d)/.test(next)
+    || (text[start + 2] === '/' && end - start >= 5 && (/\d\/$/.test(around) || /^\/\d/.test(next)));
 }
 
 // Search all labelled references once per text, including copies in filenames.
@@ -1755,7 +1773,7 @@ function repeatedIds(texts: string[], spans: Span[][]): (text: string) => Span[]
     for (let start = 0; start < ends.length; start++) {
       const end = ends[start]!;
       if (end <= start) continue;
-      const priority = DATED_REFERENCE.test(text.slice(start, end)) ? PRIORITY.labelledReference : PRIORITY.mention;
+      const priority = DATED_REFERENCE.test(text.slice(start, end)) ? PRIORITY.labelledReference : PRIORITY.labelledId;
       copies.push({ start, end, kind: 'id', priority });
     }
     return copies;

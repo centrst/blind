@@ -1,6 +1,6 @@
 import { AmountPlan, amountKey, detectPercents, freeAmountFake, parseNumber, type AmountOcc } from './amounts.js';
 import { dateKey, freeDateFake, shiftOcc, type DateOcc } from './dates.js';
-import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
+import { afterSurnameTitle, builtinDetectors, callerDetector, canonicalEmail, CARRIED_NAME, carriedDetector, checkKnown, emailHost, findSpans, knownDetector, knownFault, knownPart, LOCALITY, lowerCasePart, nameWords, oneLetterPart, personTokens, stopWordValue, urlHost } from './detect.js';
 import { detectionText, foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import type { IdMeta } from './ids.js';
 import { TextLanguage, type Lang } from './language.js';
@@ -437,7 +437,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
         case 'place':
           // In random mode an address becomes a town with no shape kept, as every random value does.
           out = make(() => sur.place(real, orig, around, mode === 'random'));
-          addOriginal('place', real);
+          addOriginal('place', real, span.meta === LOCALITY);
           break;
         case 'domain':
           // A public platform stays exactly as written.

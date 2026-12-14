@@ -85,7 +85,7 @@ const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}\d{1,3})(?!
 const ES_UNIT = String.raw`(?:${ES_FLOOR}(?:${ES_GAP}?${ES_DOOR})?|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}${SP}\d{1,3})(?![\p{L}\p{N}])`;
 const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
 const ES_NAME = String.raw`(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}`;
-const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NAME}|${GRAN_VIA}(?:${SP}${ES_NAME}|(?!${SP}(?:19|20)\d{2}\b)))`;
+const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NAME}|${GRAN_VIA}(?:${SP}${ES_NAME}|(?!,?${SP}(?:19|20)\d{2}\b)))`;
 /**
  * A Spanish street line: a street type, its name, maybe `nº`, the number, and maybe a
  * floor and door (`Calle de los Tilos Altos 14, 3º B`, `C/ Mayor 3`, `calle del Olmo, 14`).
@@ -109,7 +109,7 @@ const LOCALITY_PIECES: RegExp[] = [
   new RegExp(`(?:${US_REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
 /** A town alone, as a comma piece. */
-const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please'));
+const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
@@ -133,7 +133,7 @@ function localityEnd(text: string, street: RegExpMatchArray): number {
     if (next < 0 && (gap[0].startsWith(',') || (pieces === 0 && street.groups?.unit))) {
       TOWN_PIECE.lastIndex = from;
       const m = TOWN_PIECE.exec(text);
-      if (m && !COUNTRY_RE.test(m[0]) && !SIGN_OFF.has(m[0].toLowerCase())) next = from + m[0].length;
+      if (m && m[0].length > 1 && !COUNTRY_RE.test(m[0]) && !SIGN_OFF.has(m[0].toLowerCase())) next = from + m[0].length;
     }
     if (next < 0) break;
     end = next;
