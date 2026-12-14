@@ -9,6 +9,7 @@
  * read. Every pattern is bounded, so a long run of spaces costs no more than
  * a short one.
  */
+import { CURRENCY_CODES } from './amounts.js';
 import { CLOSINGS, ID_LABEL } from './names.js';
 import { esc } from './match.js';
 
@@ -63,7 +64,8 @@ const UK_POST = String.raw`(?:[A-Z]{1,2}\d[A-Z\d]?[ \t]?\d[A-Z]{2})`;
 const POSTAL = `(?:${CA_POST}|${UK_POST}|${US_ZIP})`;
 
 /** A town: one to four capitalised words, Spanish particles between them. */
-const TOWN = `${WORD}(?:${SP}(?:${PART}${SP})?${WORD}){0,3}(?![\\p{L}\\p{M}\\p{N}'’\\-])`;
+const TOWN_WORD = String.raw`(?!${anyOf(CURRENCY_CODES)}\b)${WORD}`;
+const TOWN = `${TOWN_WORD}(?:${SP}(?:${PART}${SP})?${TOWN_WORD}){0,3}(?![\\p{L}\\p{M}\\p{N}'’\\-])`;
 
 const UNIT = `(?:${anyOf(UNIT_WORDS)}\\.?${OPT_SP}#?${OPT_SP}|#${OPT_SP})[A-Za-z0-9][A-Za-z0-9\\-]{0,5}(?![\\p{L}\\p{N}])`;
 /** `Hard Drive`, `Google Drive`: a drive that is not a street. */
@@ -83,7 +85,7 @@ const ES_FLOOR = String.raw`(?:\d{1,2}\.?[º°ªo]|${anyOf(['planta', 'piso'])}$
 const ES_GAP = `(?:${OPT_SP},${OPT_SP}|${SP})`;
 const ES_DOOR = String.raw`(?:\d{1,3}\.?[ªº°]|${ci('puerta')}${SP}(?:\d{1,3}(?:-?[A-Za-z])?|[A-Za-z]))(?![\p{L}\p{N}])`;
 const ES_UNIT = String.raw`(?:${ES_FLOOR}(?<door>${ES_GAP}?${ES_DOOR})?|${ES_DOOR}|\d{1,2}-[A-Za-z]|[A-Za-z]\d{1,3}(?<room>${SP}\d{1,3}))(?![\p{L}\p{N}])`;
-const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
+export const GRAN_VIA = `${ci('gran')}${SP}${anyOf(['vía', 'via'])}`;
 const ES_NAME = String.raw`(?:${PART}${SP}|d['’])*${WORD}(?:${SP}(?:${PART}${SP})*${WORD}){0,4}`;
 const ES_ROAD = String.raw`(?:(?:${anyOf(ES_TYPES)}\.?${SP}|C\/${OPT_SP})${ES_NAME}|${GRAN_VIA}(?:${SP}${ES_NAME}|(?!,?${SP}(?:19|20)\d{2}\b)))`;
 /**
@@ -101,10 +103,11 @@ const STREET_RE = new RegExp(`${EN_STREET}|${ES_STREET}|(?<![\\p{L}\\p{N}])${BOX
 const CP = String.raw`[Cc]\.?[Pp]\.?(?::${OPT_SP}|${SP})`;
 // Read each part of a building or unit separately. A number at the
 // end of a labelled line can belong to an unrelated reference.
-const UNIT_LABELS = ['local', 'esc', 'escalera', 'bloque', 'portal', 'puerta', 'dpto', 'depto', 'of', 'oficina', 'nave', 'unidad', 'sección', 'seccion', 'interior', 'despacho', 'ala', 'principal', 'planta', 'piso', 'bajo', 'torre', 'edif', 'edificio'];
-const BUILDING = String.raw`(?:${anyOf(UNIT_LABELS)}\.?${SP}(?:[a-z]|\d{1,4}(?:-?[a-zºª°])?)|(?:urb|avda|edif|pol|ctra|esc|bldg)\.(?:${SP}\p{L}+\.?){1,3}${SP}\d{1,4})(?![\p{L}\p{N}])`;
+const UNIT_LABELS = ['local', 'esc', 'escalera', 'bloque', 'portal', 'puerta', 'dpto', 'depto', 'oficina', 'nave', 'unidad', 'sección', 'seccion', 'interior', 'despacho', 'ala', 'principal', 'planta', 'piso', 'bajo', 'torre', 'edif', 'edificio'];
+const BUILDING = String.raw`(?:(?:${anyOf(UNIT_LABELS)}\.?|[Oo][Ff]\.)${SP}(?:[A-Za-z]|\d{1,4}(?:-?[A-Za-zºª°])?)|${anyOf(['urb', 'avda', 'edif', 'pol', 'ctra', 'esc', 'bldg'])}\.(?:${SP}\p{L}+\.?){1,3}${SP}\d{1,4})(?![\p{L}\p{N}])`;
 const LOCALITY_PIECES: RegExp[] = [
-  new RegExp(BUILDING, 'iuy'),
+  new RegExp(BUILDING, 'uy'),
+  new RegExp(`(?!#)${UNIT}`, 'uy'),
   // Brookhaven, OR 97399 / Ottawa, ON K1A 0B9
   new RegExp(`${TOWN},?${SP}(?:${US_REGION}${SP}${US_ZIP}|${REGION}${SP}${CA_POST})(?![\\p{L}\\p{N}])`, 'uy'),
   // Ashcombe Vale ZZ1 4QX
@@ -118,7 +121,7 @@ const LOCALITY_PIECES: RegExp[] = [
 /** A town alone, as a comma piece. */
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
-const NEXT_FIELD = new RegExp(`(?:${ID_LABEL}|PO|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|confirmation|verification)(?![\\p{L}\\p{N}])`, 'iuy');
+const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|confirmation|verification)(?![\\p{L}\\p{N}])`, 'iu');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
@@ -129,8 +132,6 @@ function localityEnd(text: string, street: RegExpMatchArray, alternatives?: Arra
     const gap = PIECE_GAP.exec(text);
     if (!gap) break;
     const from = end + gap[0].length;
-    NEXT_FIELD.lastIndex = from;
-    if (NEXT_FIELD.test(text)) break;
     let next = -1;
     for (const re of LOCALITY_PIECES) {
       re.lastIndex = from;
@@ -146,6 +147,14 @@ function localityEnd(text: string, street: RegExpMatchArray, alternatives?: Arra
       if (m && m[0].length > 1 && !COUNTRY_RE.test(m[0]) && !SIGN_OFF.has(m[0].toLowerCase())) next = from + m[0].length;
     }
     if (next < 0) break;
+    // A qualified field such as "Your Order 88412" looks like a town and ZIP.
+    // When the field follows a postcode, retain what preceded the label.
+    const field = NEXT_FIELD.exec(text.slice(from, next));
+    if (field) {
+      const before = text.slice(from, from + field.index).trimEnd();
+      if (!/\d/.test(before)) break;
+      next = from + before.length;
+    }
     // If the next piece is a neighbouring amount, retain all earlier pieces.
     alternatives?.push([street.index!, end]);
     end = next;
@@ -189,6 +198,8 @@ const POSTAL_LABEL_RE = new RegExp(
 export interface AddressSpans {
   /** Street lines, localities and postal codes, end exclusive. */
   places: Array<[number, number]>;
+  /** Starts of continuation lines inferred only from a number at either edge. */
+  inferred: Set<number>;
   /** Shorter alternatives if a date, amount or phone starts in the optional tail. */
   streets: Array<[number, number]>;
   /** The line of a labelled block above its street: a person or company the caller's detector context decides. */
@@ -235,6 +246,7 @@ function streetLine(content: string): number {
 /** The addresses in `text`. Places never overlap one another. */
 export function detectAddresses(text: string): AddressSpans {
   const places: Array<[number, number]> = [];
+  const inferred = new Set<number>();
   const recipients: Array<[number, number]> = [];
   const streets: Array<[number, number]> = [];
   const held = new Uint8Array(text.length);
@@ -276,6 +288,7 @@ export function detectAddresses(text: string): AddressSpans {
         continue;
       }
       const end = streetLine(l.content);
+      if (street && end < 0 && NEXT_FIELD.test(c)) break;
       if (end > 0 || LOCALITY_LINE.test(c) || UNIT_LINE.test(c) || (street && TOWN_LINE.test(c))) {
         add(l.at, l.at + (end > 0 ? end : c.length));
         street = true;
@@ -303,6 +316,7 @@ export function detectAddresses(text: string): AddressSpans {
       // Any other line that starts or ends with a number is the address in a layout or case the patterns do not
       // read (`4417 larkspur hollow rd`, `brookhaven, OR 97399`), not a sentence with a number inside it.
       if (digitEdge(c)) {
+        if (street) inferred.add(l.at);
         add(l.at, l.at + c.length);
         street = true;
         continue;
@@ -340,7 +354,7 @@ export function detectAddresses(text: string): AddressSpans {
     if (k === 0 || k >= all.length || end < (ends[k - 1] as number)) continue;
     for (let j = k; j < Math.min(all.length, k + 3); j++) {
       const c = bare((all[j] as Line).content);
-      if (COUNTRY_RE.test(c)) break;
+      if (COUNTRY_RE.test(c) || NEXT_FIELD.test(c)) break;
       const town = TOWN_LINE.test(c) && LOCALITY_LINE.test(bare((all[j + 1] as Line | undefined)?.content ?? ''));
       if (!LOCALITY_LINE.test(c) && !UNIT_LINE.test(c) && !town) break;
       add((all[j] as Line).at, (all[j] as Line).at + c.length);
@@ -353,11 +367,11 @@ export function detectAddresses(text: string): AddressSpans {
     add(s, e);
   }
   places.sort((a, b) => a[0] - b[0]);
-  return { places, streets, recipients };
+  return { places, streets, recipients, inferred };
 }
 
 const KEEP_WORDS: ReadonlySet<string> = new Set(
-  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, ...UNIT_LABELS, 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'cp', 'º', 'ª', 'ático', 'atico', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
+  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, ...UNIT_LABELS, 'of', 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'cp', 'º', 'ª', 'ático', 'atico', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
     .map((w) => w.toLowerCase()),
 );
 

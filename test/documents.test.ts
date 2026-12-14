@@ -70,6 +70,11 @@ const documents = [
   '|Gran Vía 14, piso 3, puerta 19, cp 28471|',
   'Ref: |AB7 X0| 30%',
   'Ref: |ab7 x0| 30%',
+  'Ref: |A3-B4| 10:30',
+  'Order #|A3-B4| 50%',
+  'Dirección: |Gran Vía 14, Apt 3|',
+  'Dirección: |Gran Vía 14, Suite 300|',
+  'We met at |4417 Larkspur Hollow Rd| of a friend',
   'Ref: |Ab7 x0| 12,5%',
   'Ref: |413 875| 30 %',
   '|Gran Vía 14, puerta 2B, CP:28471 Valdoria|',
@@ -802,6 +807,10 @@ it('C2: filename tags keep the same reference as the original document', () => {
 it.each([
   ['Dirección: Gran Vía 14, local 3\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
   ['Ref: ab7 x0 2027-03-19', 'Ref: [REDACTED_ID_1] [REDACTED_DATE_1]'],
+  ['Calle Brumalta 14\nEsc. B\n28471 Valdoria', '[REDACTED_PLACE_1]\n[REDACTED_PLACE_2]\n[REDACTED_PLACE_3]'],
+  ['Sra. Nara Valdoria Gran Vía 14, 28471 Brumavela', 'Sra. [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
+  ['Issued to Nara Valdoria Gran Vía 14, 28471 Brumavela', 'Issued to [REDACTED_PERSON_1] [REDACTED_PLACE_1]'],
+  ['Calle Brumalta 12, esc. B Larkholt Freight Ltd', '[REDACTED_PLACE_1] [REDACTED_ORG_1]'],
   ['Ref: ab7 x0 50 EUR', 'Ref: [REDACTED_ID_1] [REDACTED_AMOUNT_1] EUR'],
   ['Dirección: Gran Vía 14, sin timbre.\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1], sin timbre.\n[REDACTED_PLACE_2]'],
   ['Dirección: Gran Vía 14, esc. 2\n28471 Valdoria', 'Dirección: [REDACTED_PLACE_1]\n[REDACTED_PLACE_2]'],
@@ -848,8 +857,39 @@ it('C2: a listed reference keeps its identity before a hyphenated version tag', 
   expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
 });
 
-it('C5: keeping a slash date still masks a following serial', () => {
-  const result = blind(['Ref: 14/03/2027/591734'], { seed: '42', replaceWith: 'placeholder', keep: ['date'] });
-  expect(result.texts).toEqual(['Ref: 14/03/2027/[REDACTED_ID_1]']);
+it.each(['14/03/2027', '14/03/27', '14.03.2027'])('C5: keeping %s still masks a following serial', (date) => {
+  const result = blind([`Ref: ${date}/591734`], { seed: '42', replaceWith: 'placeholder', keep: ['date'] });
+  expect(result.texts).toEqual([`Ref: ${date}/[REDACTED_ID_1]`]);
   expect(result.leaks.ok).toBe(true);
+});
+
+it.each(['Your Order 88412', 'Su Pedido 88412', 'Support Ticket 88412', 'Ref AB-1234', 'Confirmation code 482910', 'exp. 123456'])('C2: address lines stop before %s', (field) => {
+  for (const prefix of ['Calle Brumalta 12, ', 'Calle Brumalta 12\n', 'Dirección: Calle Brumalta 14, local 3\n', 'Ship to: Gran Vía 14, note\n']) {
+    const texts = [prefix + field, field];
+    const r = blind(texts, { seed: '42', keep: ['place'], replaceWith: 'placeholder' });
+    expect(r.texts[1]).toContain('[REDACTED_ID_1]');
+    expect(r.texts[0]).toBe(prefix + r.texts[1]);
+    expect(r.leaks.ok).toBe(true);
+    expect(r.texts.map((t) => unblind(t, r.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each(['Issued to Nara Valdoria', 'Emitida a nombre de Nara Valdoria y Dovan Wick', 'Gran Vía 14, 3º B, 28471 Brumavela'])('C4: the currency following %s stays with its amount', (prefix) => {
+  for (const amount of ['EUR 300', 'USD 541', 'MXN 1.250,00']) {
+    const texts = [prefix + ' ' + amount, amount];
+    const r = blind(texts, { seed: '278' });
+    expect(r.texts[0]!.endsWith(' ' + r.texts[1])).toBe(true);
+    expect(r.texts[0]).not.toContain('Valdoria');
+    expect(r.texts[0]).not.toContain('Brumavela');
+    expect(r.leaks.ok).toBe(true);
+    expect(r.texts.map((t) => unblind(t, r.mapping).text)).toEqual(texts);
+  }
+});
+
+it.each(['AB-1234', 'ID 884123', 'Payment 847221'])('C2: a line ending in %s can be an ID after a kept address', (field) => {
+  const prefix = 'Dirección: Calle Brumalta 14, local 3\n';
+  const r = blind([prefix + field], { seed: '42', keep: ['place'], replaceWith: 'placeholder' });
+  expect(r.texts[0]).toContain('[REDACTED_ID_1]');
+  expect(r.leaks.ok).toBe(true);
+  expect(unblind(r.texts[0]!, r.mapping).text).toBe(prefix + field);
 });

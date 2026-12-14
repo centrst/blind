@@ -1,5 +1,5 @@
-import { detectAddresses } from './address.js';
-import { detectAmounts, MAX_AMOUNT_DIGITS } from './amounts.js';
+import { detectAddresses, GRAN_VIA } from './address.js';
+import { CURRENCY_CODES, detectAmounts, MAX_AMOUNT_DIGITS } from './amounts.js';
 import { detectDates, EN_MONTHS, ES_MONTHS, WEEKDAYS } from './dates.js';
 import { foldLookalikes, skeleton, stripInvisible } from './fold.js';
 import { detectIds } from './ids.js';
@@ -585,8 +585,18 @@ export const typedIdDetector: Detector = {
 // its shape alone is too weak to count.
 const TITLE_WORDS = String.raw`(?:Sr|Sra|Srta|Dña|Dra|Dr|Mr|Mrs|Ms|Mx|Prof|Profa|Lic|Ing)\.?|D\.|Dª|Don|Doña|Miss|Mister|Señor|Señora|Señorita|Doctor|Doctora`;
 const HONORIFIC = `${TITLE_WORDS}|${TITLE_WORDS.toUpperCase()}|doctor|doctora`;
+/** `phrase` matched in either case, letter by letter: these patterns cannot take the `i` flag, under which `\p{Lu}` matches lower case too. */
+const anyCase = (phrase: string): string =>
+  phrase
+    .split(' ')
+    .map((w) => [...w].map((c) => (c.toLowerCase() === c.toUpperCase() ? esc(c) : `[${c.toUpperCase()}${c.toLowerCase()}]`)).join(''))
+    .join('[ \\t]+');
+
+// A document can put a currency or street directly after a recipient.
+// The currency must survive for unblind to recognise the scaled amount.
+const NAME_BOUNDARY = String.raw`(?:${GRAN_VIA}|${CURRENCY_CODES.map(anyCase).join('|')}|DNI|NIF|NIE|IBAN|CV[VC]2?|VAT|IVA)\b`;
 // A name after a title: no "y" between words, and a second title starts a new name.
-const TITLED_WORD = String.raw`(?!(?:${HONORIFIC})(?!\p{L}))${NAME_WORD}`;
+const TITLED_WORD = String.raw`(?!(?:${HONORIFIC})(?!\p{L})|${NAME_BOUNDARY})${NAME_WORD}`;
 const TITLED_PART = String.raw`(?:(?:${NAME_PARTICLE})[ \t]+)*${TITLED_WORD}`;
 /** Titles a given name follows (`Don Luis`). After any other title one word is a surname (`Mr Holloway`, `Sra. Ruiz`). */
 const GIVEN_NAME_TITLE = /^(?:Dña|D\.|Dª|Don|Doña)(?!\p{L})/iu;
@@ -663,7 +673,7 @@ function fileReference(raw: string, digits: number, file: boolean): string {
 
 // Two groups containing both a letter and a digit can be a short reference.
 function shortGroupedId(raw: string): boolean {
-  const groups = raw.split(' ');
+  const groups = raw.split(/[ _+#·–./-]/);
   return groups.length === 2 && groups.every((g) => /[a-z]/i.test(g) && /\d/.test(g));
 }
 
@@ -761,12 +771,6 @@ export const dateDetector: Detector = {
 // Where ordinary mail puts a name: after a greeting, on the line after a
 // closing, after a label such as "Patient:", and before a legal suffix.
 
-/** `phrase` matched in either case, letter by letter: these patterns cannot take the `i` flag, under which `\p{Lu}` matches lower case too. */
-const anyCase = (phrase: string): string =>
-  phrase
-    .split(' ')
-    .map((w) => [...w].map((c) => (c.toLowerCase() === c.toUpperCase() ? esc(c) : `[${c.toUpperCase()}${c.toLowerCase()}]`)).join(''))
-    .join('[ \\t]+');
 const phrases = (list: string): string => list.trim().split(/\s*\n\s*/).map(anyCase).join('|');
 
 /** A capitalised word of a name, or an initial (`J.`). */
@@ -845,7 +849,7 @@ function repeatLocalities(texts: string[], found: Span[][]): void {
 }
 
 // AND in an upper-case document separates recipients.
-const RECIPIENT_NAME = new RegExp(cueRun(6, String.raw`(?<![\p{L}\p{M}])(?!${anyCase('and')}\b)${CUE_WORD}`), 'gu');
+const RECIPIENT_NAME = new RegExp(cueRun(6, String.raw`(?<![\p{L}\p{M}])(?!${anyCase('and')}\b|${NAME_BOUNDARY})${CUE_WORD}`), 'gu');
 const RECIPIENT_JOIN = String.raw`(?:,?[ \t]+(?:[yYeE](?:[ \t]+(?:[aA]|[dD][eE]))?|${anyCase('and')})[ \t]+|,[ \t]*)`;
 const RECIPIENT_RE = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:(?:${anyCase('emitid')}|${anyCase('expedid')})[aoAO][sS]?[ \t]+[aA](?:[ \t]+(?:${anyCase('favor de')}|${anyCase('nombre de')}))?|${anyCase('issued to')})(?:[ \t]*:[ \t]*|[ \t]+)(?<name>${RECIPIENT_NAME.source}(?:${RECIPIENT_JOIN}${RECIPIENT_NAME.source}){0,5})(?![\p{L}\p{N}])`,
@@ -1124,6 +1128,12 @@ export const cueDetector: Detector = {
       const run = text.slice(start, end);
       if (!runWords(run).some(({ word }) => !isJoin(word) && !isLegal(word) && !notName(word))) return;
       add(start, run, 'org');
+      // An earlier unit can claim a leading letter ("esc. B"). Keep the
+      // company after it eligible if that longer reading loses.
+      if (words.length > 1 && words[0]!.word.length === 1) {
+        const rest = words[1]!.at;
+        add(rest, text.slice(rest, end), 'org');
+      }
     }
     return out;
   },
@@ -1149,8 +1159,11 @@ function opensSentence(text: string, at: number): boolean {
 export const addressDetector: Detector = {
   name: 'address',
   detect(text) {
-    const { places, streets, recipients } = detectAddresses(text);
-    const out: Span[] = [...places, ...streets].map(([start, end]) => ({ start, end, kind: 'place', priority: PRIORITY.address }));
+    const { places, streets, recipients, inferred } = detectAddresses(text);
+    // A number alone under a street is weaker evidence than an ID match.
+    const out: Span[] = [...places, ...streets].map(([start, end]) => ({
+      start, end, kind: 'place', priority: inferred.has(start) ? PRIORITY.id - 1 : PRIORITY.address,
+    }));
     for (const [start, end] of recipients) {
       const kind = namedKind(text.slice(start, end));
       if (kind && end - start >= 2) out.push({ start, end, kind, priority: PRIORITY.cue });
@@ -1867,7 +1880,7 @@ function wholeReferences(text: string, spans: Span[], keepIds: boolean): Span[] 
       && (fields.get(s.start)?.end === s.end || s.priority === PRIORITY.labelledReference)) {
       // In a slash date followed by a long serial, both parts have
       // independent spans. Keep the date shift and serial replacement.
-      const separateDate = s.kind === 'date' && s.start === outer.start && /\/(?:19|20)\d{2}\/\d{5,}$/.test(text.slice(s.end - 5, outer.end));
+      const separateDate = s.kind === 'date' && s.start === outer.start && /^\d{1,2}[./-]\d{1,2}[./-](?:\d{2}\/\d{6,}|(?:19|20)\d{2}\/\d{5,})$/.test(text.slice(s.start, outer.end));
       if (separateDate || typedQualifier(text, s, outer)) {
         outer.priority = PRIORITY.labelledId;
         outer = undefined;
