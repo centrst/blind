@@ -594,7 +594,7 @@ const anyCase = (phrase: string): string =>
 
 // A document can put a currency or street directly after a recipient.
 // The currency must survive for unblind to recognise the scaled amount.
-const NAME_BOUNDARY = String.raw`(?:${GRAN_VIA}|${CURRENCY_CODES.map(anyCase).join('|')}|DNI|NIF|NIE|IBAN|CV[VC]2?|VAT|IVA)\b`;
+const NAME_BOUNDARY = String.raw`(?:${GRAN_VIA}(?=,?[ \t]{1,3}\d)|(?:${CURRENCY_CODES.map(anyCase).join('|')}|DNI|NIF|NIE|IBAN|CV[VC]2?|VAT|IVA)(?=[ \t\u00a0\u202f:]{0,3}\d))`;
 // A name after a title: no "y" between words, and a second title starts a new name.
 const TITLED_WORD = String.raw`(?!(?:${HONORIFIC})(?!\p{L})|${NAME_BOUNDARY})${NAME_WORD}`;
 const TITLED_PART = String.raw`(?:(?:${NAME_PARTICLE})[ \t]+)*${TITLED_WORD}`;

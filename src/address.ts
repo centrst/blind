@@ -64,7 +64,7 @@ const UK_POST = String.raw`(?:[A-Z]{1,2}\d[A-Z\d]?[ \t]?\d[A-Z]{2})`;
 const POSTAL = `(?:${CA_POST}|${UK_POST}|${US_ZIP})`;
 
 /** A town: one to four capitalised words, Spanish particles between them. */
-const TOWN_WORD = String.raw`(?!${anyOf(CURRENCY_CODES)}\b)${WORD}`;
+const TOWN_WORD = String.raw`(?!${anyOf(CURRENCY_CODES)}[ \t\u00a0\u202f]?\d)${WORD}`;
 const TOWN = `${TOWN_WORD}(?:${SP}(?:${PART}${SP})?${TOWN_WORD}){0,3}(?![\\p{L}\\p{M}\\p{N}'’\\-])`;
 
 const UNIT = `(?:${anyOf(UNIT_WORDS)}\\.?${OPT_SP}#?${OPT_SP}|#${OPT_SP})[A-Za-z0-9][A-Za-z0-9\\-]{0,5}(?![\\p{L}\\p{N}])`;
@@ -121,7 +121,8 @@ const LOCALITY_PIECES: RegExp[] = [
 /** A town alone, as a comma piece. */
 const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please', 'okay', 'tel', 'hola'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
-const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|confirmation|verification)(?![\\p{L}\\p{N}])`, 'iu');
+// A label can also be a name word ("Case Hollow"). Require a value with digits.
+const NEXT_FIELD = new RegExp(`(?<![\\p{L}\\p{N}])(?:${ID_LABEL}|PO|code|booking|cv[vc]2?|conf(?:ir|ri)maci[oó]n|verificaci[oó]n|confirmation|verification)(?![\\p{L}\\p{N}])(?=[ \\t:#=.]+[a-z._/-]*\\d)`, 'iu');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
 /** The end of the locality pieces after `at`, the end of a street, on the same line. A town alone follows a comma or a Spanish unit. */
@@ -149,8 +150,8 @@ function localityEnd(text: string, street: RegExpMatchArray, alternatives?: Arra
     if (next < 0) break;
     // A qualified field such as "Your Order 88412" looks like a town and ZIP.
     // When the field follows a postcode, retain what preceded the label.
-    const field = NEXT_FIELD.exec(text.slice(from, next));
-    if (field) {
+    const field = NEXT_FIELD.exec(text.slice(from, next + 32));
+    if (field && from + field.index < next) {
       const before = text.slice(from, from + field.index).trimEnd();
       if (!/\d/.test(before)) break;
       next = from + before.length;
