@@ -376,7 +376,7 @@ function blindTexts(texts: string[], opts: BlindOptions): BlindResult {
       knownOriginals.push({ kind: 'org', value: k.value.trim(), cased: true });
       knownOriginals.push({ kind: 'org', value: k.value.replace(ORG_SUFFIX, '').trim(), cased: true });
     } else {
-      knownOriginals.push({ kind: k.kind, value: k.value.trim(), known: true });
+      knownOriginals.push({ kind: k.kind, value: k.value.trim(), known: true, carried: true });
     }
   }
   for (const k of given) {

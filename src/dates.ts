@@ -1,6 +1,7 @@
 import type { DateOrder } from './types.js';
 import { matches } from './matches.js';
 
+export const WEEKDAYS = 'monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun lunes martes miercoles jueves viernes sabado domingo'.split(' ');
 export const EN_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october',
   'november', 'december',

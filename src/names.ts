@@ -341,3 +341,38 @@ export function unownableMailbox(local: string, host: string): boolean {
   if (RESERVED_HOST.test(h)) return true;
   return GMAIL.has(h) ? /[_-]/.test(local.split('+')[0] as string) : !local.includes('"') && local.includes('..');
 }
+
+/** Sign-offs mark the end of an address and can introduce a sender. */
+export const CLOSINGS = `
+  Regards
+  Kind regards
+  Best regards
+  Warm regards
+  Warmest regards
+  With regards
+  Many thanks
+  Best wishes
+  All the best
+  Best
+  Thanks
+  Thanks again
+  Thank you
+  Cheers
+  Sincerely
+  Yours sincerely
+  Yours faithfully
+  Yours truly
+  Respectfully
+  Take care
+  Saludos
+  Saludos cordiales
+  Un saludo
+  Un cordial saludo
+  Cordiales saludos
+  Atentamente
+  Cordialmente
+  Gracias
+  Muchas gracias
+  Un abrazo
+  Abrazos
+`;

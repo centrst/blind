@@ -9,6 +9,7 @@
  * read. Every pattern is bounded, so a long run of spaces costs no more than
  * a short one.
  */
+import { CLOSINGS } from './names.js';
 import { esc } from './match.js';
 
 /** `word` in either letter case, letter by letter, so the patterns keep `\p{Lu}` meaning upper case. */
@@ -31,7 +32,7 @@ export const ES_TYPES = [
   'Calle', 'Avenida', 'Avda', 'Paseo', 'Plaza', 'Pza', 'Ronda', 'Camino', 'Carretera', 'Ctra', 'Travesía', 'Travesia', 'Glorieta',
   'Rambla', 'Carrer', 'Passeig', 'Plaça', 'Callejón', 'Callejon', 'Pasaje', 'Urbanización', 'Urbanizacion', 'Urb',
 ] as const;
-const ES_PARTS = ['de', 'del', 'la', 'las', 'los', 'el', 'y', 'i'] as const;
+const ES_PARTS = ['de', 'del', 'la', 'las', 'les', 'los', 'el', 'y', 'i'] as const;
 /**
  * The particles in lower case only. A capitalised `De` is a name word, so no word
  * matches both and a run of them (`Calle De De De ...`) cannot backtrack.
@@ -108,6 +109,7 @@ const LOCALITY_PIECES: RegExp[] = [
   new RegExp(`(?:${US_REGION}${SP})?${POSTAL}(?![\\p{L}\\p{N}])`, 'uy'),
 ];
 /** A town alone, as a comma piece. */
+const SIGN_OFF = new Set(CLOSINGS.trim().toLowerCase().split(/\s*\n\s*/).concat('please'));
 const TOWN_PIECE = new RegExp(`${TOWN}(?=${OPT_SP}(?:[,;.!?)]|\r?$))`, 'muy');
 const PIECE_GAP = /,[ \t]{0,3}|[ \t]{1,3}/y;
 
@@ -131,7 +133,7 @@ function localityEnd(text: string, street: RegExpMatchArray): number {
     if (next < 0 && (gap[0].startsWith(',') || (pieces === 0 && street.groups?.unit))) {
       TOWN_PIECE.lastIndex = from;
       const m = TOWN_PIECE.exec(text);
-      if (m && !COUNTRY_RE.test(m[0]) && !/^(?:Gracias|Saludos|Please|Thanks)\b/i.test(m[0])) next = from + m[0].length;
+      if (m && !COUNTRY_RE.test(m[0]) && !SIGN_OFF.has(m[0].toLowerCase())) next = from + m[0].length;
     }
     if (next < 0) break;
     end = next;
@@ -333,7 +335,7 @@ export function detectAddresses(text: string): AddressSpans {
 }
 
 const KEEP_WORDS: ReadonlySet<string> = new Set(
-  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'planta', 'puerta', 'ático', 'atico', 'bajo', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
+  [...EN_SUFFIXES, ...DIRECTIONS, ...UNIT_WORDS, ...ES_TYPES, ...ES_PARTS, 'box', 'po', 'p', 'o', 'c', 'apartado', 'correos', 'nº', 'no', 'planta', 'º', 'ª', 'puerta', 'ático', 'atico', 'bajo', 'entlo', 'izq', 'izqda', 'dcha', 'dch']
     .map((w) => w.toLowerCase()),
 );
 

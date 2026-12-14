@@ -17,6 +17,15 @@ const documents = [
   'Confirmation number: |AB12CD|',
   'Código de confirmación: |X7K9|',
   'Expiry date: |04/29|',
+  'Card expires |04/29|. The offer expires 12/31.',
+  'Ref: |2027-03-19/927|_final_copy.png',
+  'Ref: |2027-03-19/927|_final2.png',
+  'Ref: |2027-03-19_927|.pdf',
+  'Factura_|2027-03-19-927|.pdf',
+  'file_|2027-03-19/927|_final_copy.png',
+  'Ref: |VX_784|_final_copy.png',
+  '|Gran Vía de les Muntanyes 585, 08007 Clariana|',
+  '|Calle Brumalta 71, 2º B| Atentamente',
   'Valid thru |08/32|',
   'Caducidad: |11/2031|',
   '|Gran Vía 28, Valdoria|',
@@ -131,6 +140,12 @@ it('C2: leaves unrelated numbers, technical names and incomplete cues intact', (
     'IMG_20261214.jpg',
     'Location: Remote',
     'Office: Front Desk',
+    'Office: Human Resources',
+    'Office: Monday to Friday',
+    'Location: Hybrid',
+    'Location: Zoom',
+    'Verificación 2026',
+    'Account number: 12:30',
     'Office of Legal Affairs',
     'Location: Room 12',
     'Location: Meeting Room',
@@ -238,4 +253,39 @@ it('C21: a carried card code does not split a version or a percentage', () => {
   const first = blind(['CVV: 482'], { seed: '42', replaceWith: 'placeholder' });
   const result = blind(['Version 1.482.0, 482%.'], { mapping: first.mapping });
   expect(result.texts).toEqual(['Version 1.482.0, 482%.']);
+  expect(result.leaks.ok).toBe(true);
+  expect(blind(['Repeat 482.'], { mapping: first.mapping }).texts).toEqual(['Repeat [REDACTED_ID_1].']);
+});
+
+it.each(['VX_784', '2027-03-19/927', '2027/1234', '413 875'])('C2: digits near a repeated reference do not hide %s', (value) => {
+  const texts = [`Ref: ${value}`, `Use ${value} 2 times`, `${value}-2.pdf`];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(texts.map((t) => t.replace(value, '[REDACTED_ID_1]')));
+  expect(result.leaks.ok).toBe(true);
+});
+
+it('C2: repeated towns keep one identity and location cues respect earlier recipients', () => {
+  const texts = [
+    'Ciudad: Valdoria', 'Nos vemos en Valdoria el lunes.',
+    'Issued to Aveline and Dovan Wick.', 'Request from Dovan Wick on 2028-07-14.', 'Ships to Dovan Wick.',
+  ];
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual([
+    'Ciudad: [REDACTED_PLACE_1]', 'Nos vemos en [REDACTED_PLACE_1] el lunes.',
+    'Issued to [REDACTED_PERSON_1] and [REDACTED_PERSON_2].', 'Request from [REDACTED_PERSON_2] on [REDACTED_DATE_1].', 'Ships to [REDACTED_PERSON_2].',
+  ]);
+  expect(result.leaks.ok).toBe(true);
+  expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it('C2: a calendar word, browser or meeting format beside a date is not a town', () => {
+  const texts = ['Workshop in March', 'Login from Chrome', 'Conference In Person'].map((s) => s + ' on 2028-07-14.');
+  const result = blind(texts, { seed: '42', replaceWith: 'placeholder' });
+  expect(result.texts).toEqual(texts.map((t) => t.replace('2028-07-14', '[REDACTED_DATE_1]')));
+  expect(result.leaks.ok).toBe(true);
+});
+
+it('C2: dotted ordinal markers survive in the fake address', () => {
+  const result = blind(['Avenida del Mirador 17, 6.º, 14.ª Albaria'], { seed: '42' });
+  expect(result.texts[0]).toMatch(/\d\.º, \d{2}\.ª /);
 });

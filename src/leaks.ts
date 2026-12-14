@@ -1,7 +1,7 @@
 import { detectAddresses } from './address.js';
 import { detectAmounts } from './amounts.js';
 import { dateKey, detectDates } from './dates.js';
-import { lowerCased, oneLetterPart, shortNamePart, stopWordValue, twoLetterStop, writtenAs } from './detect.js';
+import { lowerCased, numberPart, oneLetterPart, SHORT_NUMBER, shortNamePart, stopWordValue, twoLetterStop, writtenAs } from './detect.js';
 import { foldLookalikes, skeleton } from './fold.js';
 import { TextLanguage } from './language.js';
 import { literalIndex, literalLongest } from './literal-index.js';
@@ -11,6 +11,8 @@ import type { DateOrder, Kind, LeakHit, LeakReport, UnenforcedKnown } from './ty
 import { guard, LeakError, type LeakReportInput } from './errors.js';
 
 export interface Original {
+  /** Supplied by a previous mapping only. */
+  carried?: boolean;
   kind: Kind;
   value: string;
   /** A value the caller gave in `known`: checked at any length the matcher accepts, a value made of stop words as written or in capitals. */
@@ -148,10 +150,15 @@ interface FlexValue {
   chars: string;
   colon: boolean;
   match: Matcher;
+  carriedNumber: boolean;
 }
 
 /** `o` is one more original under the rule `w`: the rule takes the widest of what its originals ask for. */
-function widen(w: WordValue, o: Original): void {
+function widen(w: WordValue | FlexValue, o: Original): void {
+  if (w.rule === 'flex') {
+    if (!o.carried) w.carriedNumber = false;
+    return;
+  }
   if (o.lowerCase) w.lowerCase = true;
   if (o.listed) w.listed = true;
   if (!o.cased) w.cased = false;
@@ -159,7 +166,7 @@ function widen(w: WordValue, o: Original): void {
 
 function prepare(all: Original[], deny: string[]): Prepared {
   const out: Prepared = { values: [], deny: [] };
-  const seen = new Map<string, WordValue | null>();
+  const seen = new Map<string, WordValue | FlexValue | null>();
   // Values that end up under the same rule are one value, so each surviving copy is one hit:
   // a known value and the same value found in the text, or an id given in two layouts.
   const rules = new Map<string, WordValue | FlexValue>();
@@ -182,9 +189,16 @@ function prepare(all: Original[], deny: string[]): Prepared {
       const f = flexValue(o.value, o.known === true);
       if (f) {
         const rule = `${o.kind}|flex|${f.colon ? ':' : ''}|${f.chars.toLowerCase()}`;
-        if (rules.has(rule)) continue;
+        const same = rules.get(rule);
+        if (same) {
+          widen(same, o);
+          seen.set(k, same);
+          continue;
+        }
         const match = alternativesMatcher([flexAtoms([...f.chars], flexSep(f.colon))], '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
-        const v: FlexValue = { rule: 'flex', kind: o.kind, ...f, match };
+        const carriedNumber = !!o.carried && o.kind === 'id' && SHORT_NUMBER.test(o.value);
+        const v: FlexValue = { rule: 'flex', kind: o.kind, ...f, match, carriedNumber };
+        seen.set(k, v);
         rules.set(rule, v);
         out.values.push(v);
         continue;
@@ -267,7 +281,7 @@ export function hostFinder(hosts: Iterable<string>): (text: string) => Array<[nu
 function scan(input: LeakInput, prep: Prepared): LeakReport {
   const hits: LeakHit[] = [];
   const findWords = literalIndex(prep.values.map((w) => w.rule === 'word' ? w.n : ''));
-  const flexible = prep.values.flatMap((w, index) => w.rule === 'flex' ? [{ index, match: w.match }] : []);
+  const flexible = prep.values.flatMap((w, index) => w.rule === 'flex' ? [{ index, match: w.match, carriedNumber: w.carriedNumber }] : []);
   // The language of each output with the engine's own text blanked, as detection read the input.
   let lang: TextLanguage | undefined;
   const language = (): TextLanguage => (lang ??= new TextLanguage(input.outputs, input.replaced.map((rs) => rs.map(([start, end]) => ({ start, end })))));
@@ -292,8 +306,8 @@ function scan(input: LeakInput, prep: Prepared): LeakReport {
     };
 
     const matches = findWords(hay);
-    for (const { index, match } of flexible) {
-      const offsets = match(out).map(([offset]) => offset);
+    for (const { index, match, carriedNumber } of flexible) {
+      const offsets = match(out).filter(([a, b]) => !carriedNumber || !numberPart(out, a, b)).map(([offset]) => offset);
       if (offsets.length) matches.set(index, offsets);
     }
     // Keep the report's original rule order, then occurrence order within each rule.

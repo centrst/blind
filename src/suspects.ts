@@ -5,7 +5,7 @@
  * addresses. It finds what no detector found, so it is wide on purpose and
  * flags ordinary words too. A reviewer clears those with `allow`.
  */
-import { EN_MONTHS, ES_MONTHS } from './dates.js';
+import { EN_MONTHS, ES_MONTHS, WEEKDAYS } from './dates.js';
 import { foldLookalikes, skeleton } from './fold.js';
 import { DEFAULT_ALLOW_DOMAINS, FUNCTION_WORDS, PARTICLES } from './names.js';
 import { gluedPrefixBefore } from './script.js';
@@ -24,11 +24,10 @@ const COMMON = new Set([
   ...PARTICLES,
   ...EN_MONTHS,
   ...ES_MONTHS,
+  ...WEEKDAYS,
   // A public platform signs its mail with its name (`From: Booksy`).
   ...DEFAULT_ALLOW_DOMAINS.map((d) => d.split('.')[0] as string),
   ...words(`
-    monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun
-    lunes martes miercoles jueves viernes sabado domingo
     from to cc bcc subject date re fw fwd sent asunto de para fecha enviado
     mr mrs ms dr sr sra srta don dona
     dear hi hello hola regards best thanks thank cheers estimado estimada gracias saludos un abrazo
