@@ -5,6 +5,8 @@
  * for a word edge.
  */
 
+const ID_BEFORE = String.raw`(?<![\p{L}\p{N}])`;
+const ID_AFTER = String.raw`(?![\p{L}\p{N}])`;
 const W = String.raw`\p{L}\p{N}_`;
 export const BEFORE = String.raw`(?<![${W}])`;
 export const AFTER = String.raw`(?![${W}])`;
@@ -98,9 +100,12 @@ export function gluedPrefixBefore(text: string, at: number, value?: string): boo
  * where the word starts, the whole word is tried first, so a value that
  * starts with one of those letters (`לאה`) is found whole there.
  */
-export function edged(value: string, atoms: string[]): string[] {
+export function edged(value: string, atoms: string[], id = false): string[] {
   const { before, after } = wordEdges(value);
+  // Filenames join an id to the document name with an underscore.
+  const left = id ? ID_BEFORE : BEFORE;
+  const right = id ? ID_AFTER : AFTER;
   const script = prefixScript([...value][0]);
-  const start = script ? `(?:${BEFORE}|(?<=${BEFORE}${GLUED_PREFIX[script]}))` : BEFORE;
-  return [...(before ? [start] : []), ...atoms, ...(after ? [AFTER] : [])];
+  const start = script ? `(?:${left}|(?<=${left}${GLUED_PREFIX[script]}))` : left;
+  return [...(before ? [start] : []), ...atoms, ...(after ? [right] : [])];
 }

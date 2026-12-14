@@ -1,16 +1,18 @@
 import { detectAddresses } from './address.js';
 import { detectAmounts } from './amounts.js';
 import { dateKey, detectDates } from './dates.js';
-import { lowerCased, oneLetterPart, shortNamePart, stopWordValue, twoLetterStop, writtenAs } from './detect.js';
+import { lowerCased, numberPart, oneLetterPart, SHORT_NUMBER, shortNamePart, stopWordValue, twoLetterStop, writtenAs } from './detect.js';
 import { foldLookalikes, skeleton } from './fold.js';
 import { TextLanguage } from './language.js';
-import { literalIndex, literalLongest } from './literal-index.js';
+import { literalIndex, literalLongest, literalPresence } from './literal-index.js';
 import { alternativesMatcher, flexAtoms, literalAtoms } from './match.js';
 import { gluedPrefixBefore, unspaced, wordEdges } from './script.js';
 import type { DateOrder, Kind, LeakHit, LeakReport, UnenforcedKnown } from './types.js';
 import { guard, LeakError, type LeakReportInput } from './errors.js';
 
 export interface Original {
+  /** Supplied by a previous mapping only. */
+  carried?: boolean;
   kind: Kind;
   value: string;
   /** A value the caller gave in `known`: checked at any length the matcher accepts, a value made of stop words as written or in capitals. */
@@ -18,7 +20,7 @@ export interface Original {
   /** A two-letter part of a known full name ("Li" of "Li Na"): a copy in lower case counts too, unless the language of the text there writes it as a word. */
   lowerCase?: boolean;
   /**
-   * A name or company carried from an earlier turn and not in `known`: a copy
+   * A name or company carried from an earlier turn, or an inferred town: a copy
    * counts where it is written with a capital, as detection finds it again. A
    * copy all in lower case is an ordinary word there (`work`, once a sender was
    * called `Work From Home`).
@@ -30,6 +32,8 @@ export interface Original {
 
 export interface LeakInput {
   outputs: string[];
+  /** A generated placeholder's ordinal is not a copy of a carried code. */
+  placeholders?: boolean;
   /** Per output text, the ranges the engine wrote. Amounts and dates are checked outside them. */
   replaced: Array<Array<[number, number]>>;
   /**
@@ -97,7 +101,7 @@ function flexValue(value: string, known: boolean): { chars: string; colon: boole
   return chars.length < (known ? 2 : 6) ? null : { chars, colon: value.includes(':') };
 }
 
-const flexSep = (colon: boolean): string => (colon ? String.raw`[\s.\-():]*` : String.raw`[\s.\-()]*`);
+const flexSep = (colon: boolean): string => String.raw`[\s./_+·#–\-()\u200b-\u200f${colon ? ':' : ''}]*`;
 
 function overlaps(s: number, e: number, ranges: Array<[number, number]>): boolean {
   return ranges.some(([a, b]) => s < b && a < e);
@@ -147,11 +151,17 @@ interface FlexValue {
   kind: Kind;
   chars: string;
   colon: boolean;
-  match: Matcher;
+  match?: Matcher;
+  carriedNumbers: Set<string> | undefined;
 }
 
 /** `o` is one more original under the rule `w`: the rule takes the widest of what its originals ask for. */
-function widen(w: WordValue, o: Original): void {
+function widen(w: WordValue | FlexValue, o: Original): void {
+  if (w.rule === 'flex') {
+    if (o.carried && SHORT_NUMBER.test(o.value)) w.carriedNumbers?.add(o.value);
+    else w.carriedNumbers = undefined;
+    return;
+  }
   if (o.lowerCase) w.lowerCase = true;
   if (o.listed) w.listed = true;
   if (!o.cased) w.cased = false;
@@ -159,7 +169,7 @@ function widen(w: WordValue, o: Original): void {
 
 function prepare(all: Original[], deny: string[]): Prepared {
   const out: Prepared = { values: [], deny: [] };
-  const seen = new Map<string, WordValue | null>();
+  const seen = new Map<string, WordValue | FlexValue | null>();
   // Values that end up under the same rule are one value, so each surviving copy is one hit:
   // a known value and the same value found in the text, or an id given in two layouts.
   const rules = new Map<string, WordValue | FlexValue>();
@@ -182,9 +192,15 @@ function prepare(all: Original[], deny: string[]): Prepared {
       const f = flexValue(o.value, o.known === true);
       if (f) {
         const rule = `${o.kind}|flex|${f.colon ? ':' : ''}|${f.chars.toLowerCase()}`;
-        if (rules.has(rule)) continue;
-        const match = alternativesMatcher([flexAtoms([...f.chars], flexSep(f.colon))], '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
-        const v: FlexValue = { rule: 'flex', kind: o.kind, ...f, match };
+        const same = rules.get(rule);
+        if (same) {
+          widen(same, o);
+          seen.set(k, same);
+          continue;
+        }
+        const carriedNumbers = o.carried && o.kind === 'id' && SHORT_NUMBER.test(o.value) ? new Set([o.value]) : undefined;
+        const v: FlexValue = { rule: 'flex', kind: o.kind, ...f, carriedNumbers };
+        seen.set(k, v);
         rules.set(rule, v);
         out.values.push(v);
         continue;
@@ -267,7 +283,10 @@ export function hostFinder(hosts: Iterable<string>): (text: string) => Array<[nu
 function scan(input: LeakInput, prep: Prepared): LeakReport {
   const hits: LeakHit[] = [];
   const findWords = literalIndex(prep.values.map((w) => w.rule === 'word' ? w.n : ''));
-  const flexible = prep.values.flatMap((w, index) => w.rule === 'flex' ? [{ index, match: w.match }] : []);
+  // Every flexible match also occurs with separators removed. Check those
+  // keys in one pass so thousands of absent ids don't each scan the output.
+  const keys = prep.values.map((w) => w.rule === 'flex' ? w.chars.slice(0, 32).toLowerCase() : '');
+  const possible = keys.some(Boolean) ? literalPresence(keys) : undefined;
   // The language of each output with the engine's own text blanked, as detection read the input.
   let lang: TextLanguage | undefined;
   const language = (): TextLanguage => (lang ??= new TextLanguage(input.outputs, input.replaced.map((rs) => rs.map(([start, end]) => ({ start, end })))));
@@ -292,8 +311,15 @@ function scan(input: LeakInput, prep: Prepared): LeakReport {
     };
 
     const matches = findWords(hay);
-    for (const { index, match } of flexible) {
-      const offsets = match(out).map(([offset]) => offset);
+    for (const index of possible?.(out.replace(/[^A-Za-z0-9]/g, '').toLowerCase()) ?? []) {
+      const w = prep.values[index] as FlexValue;
+      const { chars, colon, carriedNumbers } = w;
+      // Match carried short codes literally from the outset. Filtering a
+      // flexible match afterwards can hide an overlapping literal copy.
+      w.match ??= alternativesMatcher(carriedNumbers ? [...carriedNumbers].map(literalAtoms) : [flexAtoms([...chars], flexSep(colon))],
+        '(?<![A-Za-z0-9])', '(?![A-Za-z0-9])', 'i');
+      const offsets = w.match(out).filter(([a, b]) => !carriedNumbers ||
+        (!numberPart(out, a, b) && !(input.placeholders && overlaps(a, b, ranges)))).map(([offset]) => offset);
       if (offsets.length) matches.set(index, offsets);
     }
     // Keep the report's original rule order, then occurrence order within each rule.
@@ -304,7 +330,7 @@ function scan(input: LeakInput, prep: Prepared): LeakReport {
         continue;
       }
       for (const i of offsets) {
-        if (!hasEdges(hay, w.n, i, w.wholeWord)) continue;
+        if (!hasEdges(hay, w.n, i, w.wholeWord || (w.kind === 'place' && w.cased))) continue;
         const end = at(i + w.n.length - 1) + 1;
         const slice = w.lowerCase || w.cased || w.exact !== undefined ? out.slice(at(i), end) : '';
         if (w.cased && lowerCased(slice)) continue;

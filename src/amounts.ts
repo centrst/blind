@@ -29,7 +29,8 @@ export interface AmountOcc extends ParsedNumber {
 // count would read a long run of three-digit groups with no currency again from each group, time that grows with its square.
 const NUM = String.raw`\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{1,3}(?:${GROUP_SPACE}\d{3}){1,5}(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
 const SYM = String.raw`[€$£¥]`;
-const CODE = String.raw`(?:EUR|USD|GBP|CHF|MXN|CAD|AUD|JPY|COP|ARS|CLP|BRL)`;
+export const CURRENCY_CODES = ['EUR', 'USD', 'GBP', 'CHF', 'MXN', 'CAD', 'AUD', 'JPY', 'COP', 'ARS', 'CLP', 'BRL'] as const;
+const CODE = `(?:${CURRENCY_CODES.join('|')})`;
 const WORD = String.raw`(?:euros?|d[óo]lares|dollars?|pounds?|libras)`;
 
 const PREFIX_RE = new RegExp(

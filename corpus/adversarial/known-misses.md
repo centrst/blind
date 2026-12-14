@@ -2,7 +2,7 @@
 
 Generated from `corpus/adversarial/*.json` by `pnpm known-misses`. Do not edit by hand.
 
-43 inputs slip through silently. 77 more in the same set are caught, either replaced or reported by the leak check. Each miss below has a test marked expected-to-fail, so the build notices the day one starts working and this list gets shorter.
+42 inputs slip through silently. 79 more in the same set are caught, either replaced or reported by the leak check. Each miss below has a test marked expected-to-fail, so the build notices the day one starts working and this list gets shorter.
 
 A miss is silent when the value stays in the blind text and the leak check has nothing recorded to look for. When the leak check can see the value it reports it and the CLI exits 2, which counts as caught.
 
@@ -17,11 +17,10 @@ A miss is silent when the value stays in the blind text and the leak check has n
 | E4 | encodings | `"Content-Transfer-Encoding: base64\n\nUGFyYSBBbmEgUnVpeg=="` | Encoded payloads are opaque to text patterns. Decode them first if they carry private text. |
 | E7 | encodings | `"Total: &euro;247,80 con IVA"` | The currency entity is not read as a currency sign, so the bare number is not an amount. |
 | F13 | formats | `"Patient Ana Ruiz was seen on Tuesday and sent home."` | A name in plain prose with no title, address or known list entry has nothing a pattern can hold on to. A NER detector (the optional @centrst/blind-ner package) or a known list finds it. |
-| F14 | formats | `"Reference 123 45 6789 is on the form."` | Three short digit groups separated by spaces look like many other numbers. Only the dashed form, or the spaced form after a label such as SSN, counts as an SSN. |
+| F14b | formats | `"The number 123 45 6789 is on the form."` | Three short digit groups separated by spaces look like many other numbers. Only the dashed form, or the spaced form after a label such as SSN, counts as an SSN. |
 | F17 | formats | `"A refund of EUR -100 was booked against the old order."` | The amount pattern reads a sign before the currency or the number, not between a currency code and the number, so EUR -100 is not an amount to blind. It goes out unscaled, and a computed EUR -74 in an answer comes back unchanged without being listed in invented. -100 €, -€100.00 and -$1,234.56 are scaled. |
-| G6 | gaps | `"We met in Torrebruna last week and again in Ashcombe Vale."` | A place is found only from `known` or a detector the caller adds. Nothing in the core marks a capitalised word as a town. |
+| G6 | gaps | `"We met in Torrebruna last week and again in Ashcombe Vale."` | A preposition alone does not distinguish an ordinary capitalised word from a town. Neither mention has a location label or a dated event. |
 | G8 | gaps | `"The pickup point is 41.0213, -31.4472 behind the shop."` | No built-in detector looks for coordinates. Each half is a decimal number without a currency, which is not an amount. |
-| G9 | gaps | `"Card ending 4242, CVV 381, expires 04/29."` | A three-digit code is too short to be an id, `CVV` is not an id label, and a month and two-digit year is not a date to blind. |
 | G10 | gaps | `"The van was ZZ71 QXJ, parked outside."` | No built-in detector looks for plates. With two digits it is too weak to be an id. |
 | G13 | gaps | `"Device 02:5E:A1:3C:77:B9 joined the network."` | IPv4 and IPv6 addresses are typed ids, MAC addresses are not, and the colon-separated pairs are too short for the generic id pattern. |
 | G14 | gaps | `"The patient, aged 47, lives alone above the bakery."` | Ages, job titles and other details that identify someone only in combination are not a kind blind replaces. |

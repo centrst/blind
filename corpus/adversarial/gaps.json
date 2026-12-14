@@ -66,7 +66,7 @@
       "Ashcombe Vale"
     ],
     "expect": "silent",
-    "why": "A place is found only from `known` or a detector the caller adds. Nothing in the core marks a capitalised word as a town.",
+    "why": "A preposition alone does not distinguish an ordinary capitalised word from a town. Neither mention has a location label or a dated event.",
     "seed": "adv"
   },
   {
@@ -99,8 +99,7 @@
       "381",
       "04/29"
     ],
-    "expect": "silent",
-    "why": "A three-digit code is too short to be an id, `CVV` is not an id label, and a month and two-digit year is not a date to blind.",
+    "expect": "replaced",
     "seed": "adv"
   },
   {

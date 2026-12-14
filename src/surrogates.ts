@@ -204,6 +204,8 @@ interface BoxNode {
 }
 
 export class Surrogates {
+  // Which real name, if any, can share a mailbox word from an earlier turn.
+  private mailboxOwner = new Map<string, string | null>();
   private used = new Set<string>();
   private tokenRole = new Map<string, 'first' | 'last'>();
   private tokenFake = new Map<string, string>();
@@ -235,9 +237,10 @@ export class Surrogates {
 
   // ------------------------------------------------------------------ helpers
 
-  private free(c: string): boolean {
+  private free(c: string, person?: string): boolean {
     const l = asciiLower(c);
-    return !this.used.has(l) && !this.opts.avoid.has(l);
+    const owner = this.mailboxOwner.get(l);
+    return (owner === undefined || owner === person) && !this.used.has(l) && !this.opts.avoid.has(l);
   }
 
   /** Whether `word`, in any letter case, is a word of a real value (see `realWords`). */
@@ -372,7 +375,7 @@ export class Surrogates {
     return lang ?? this.opts.lang ?? 'en';
   }
 
-  private pickFrom(poolName: string, list: readonly string[]): string {
+  private pickFrom(poolName: string, list: readonly string[], person?: string): string {
     let p = this.pools.get(poolName);
     if (!p) {
       p = { list: this.rng.pool.shuffled(list), at: 0 };
@@ -380,7 +383,7 @@ export class Surrogates {
     }
     while (p.at < p.list.length) {
       const c = p.list[p.at++] as string;
-      if (this.free(c)) return this.take(c);
+      if (this.free(c, person)) return this.take(c);
     }
     // The list ran out: join two of its entries, the way double-barrelled names
     // are ("Hayes-Brooks"), leaving out any the input writes.
@@ -391,6 +394,10 @@ export class Surrogates {
         if (a !== b && this.free(c)) return this.take(c);
       }
     }
+    return this.freshWord();
+  }
+
+  private freshWord(): string {
     for (let i = 0; i < 500; i++) {
       const c = this.syllables();
       if (this.free(c)) return this.take(c);
@@ -457,9 +464,9 @@ export class Surrogates {
     const lists = N.FAKES[lang];
     if (role === 'first') {
       const gender = looksFemale(key) ? 'female' : 'male';
-      return this.pickFrom(`${gender}|${lang}`, lists[gender]);
+      return this.pickFrom(`${gender}|${lang}`, lists[gender], key);
     }
-    return this.pickFrom(`last|${lang}`, lists.last);
+    return this.pickFrom(`last|${lang}`, lists.last, key);
   }
 
   /** The base fake of a name word, made with its pair the first time the word is seen. */
@@ -643,6 +650,17 @@ export class Surrogates {
     return this.take(`${this.syllables().toLowerCase()}-${this.used.size}.example`);
   }
 
+  private rememberMailbox(real: string, fake: string): void {
+    const words = (s: string): string[] => s.split(AT_RE, 1)[0]!.match(/\p{L}[\p{L}\p{M}]*/gu) ?? [];
+    const originals = words(real);
+    words(fake).forEach((word, i) => {
+      const key = asciiLower(word);
+      const owner = originals[i] ? nameKey(originals[i]!) : null;
+      const previous = this.mailboxOwner.get(key);
+      this.mailboxOwner.set(key, previous === undefined || previous === owner ? owner : null);
+    });
+  }
+
   /**
    * The fake for one word of a local part or host label. With `again`, a word
    * that is drawn is drawn anew from that stream, for this one address: the
@@ -650,30 +668,23 @@ export class Surrogates {
    */
   private localWord(run: string, lang: Lang, again?: Rng): string {
     const key = `lw|${run}`;
-    let f = again ? undefined : this.memo.get(key);
-    if (!f) {
-      const mapped = this.tokenFake.get(nameKey(run));
-      if (mapped) f = asciiLower(mapped);
-      else {
-        const dec = this.decompose(run);
-        if (dec) f = dec;
-        else {
-          const r = again ?? this.rng.local;
-          const lists = N.FAKES[lang];
-          const pool = [...lists.female, ...lists.male, ...lists.last];
-          for (let i = 0; i < 200; i++) {
-            const c = asciiLower(r.pick(pool));
-            if (!this.opts.avoid.has(c) && c !== run) {
-              f = c;
-              break;
-            }
-          }
-          f ??= asciiLower(this.syllables());
-        }
-      }
-      if (!again) this.memo.set(key, f);
+    const previous = !again && this.memo.get(key);
+    if (previous) return previous;
+    const person = this.tokenFake.get(nameKey(run));
+    const fake = person ? asciiLower(person) : this.decompose(run) ?? this.drawLocal(run, lang, again);
+    if (!again) this.memo.set(key, fake);
+    return fake;
+  }
+
+  /** Only independent draws avoid person names. Mailboxes at different hosts can share a word. */
+  private drawLocal(run: string, lang: Lang, rng = this.rng.local): string {
+    const lists = N.FAKES[lang];
+    const pool = [...lists.female, ...lists.male, ...lists.last];
+    for (let i = 0; i < 200; i++) {
+      const c = asciiLower(rng.pick(pool));
+      if (c !== run && !this.opts.avoid.has(c) && !this.used.has(c) && !this.log.knows(c)) return c;
     }
-    return f;
+    return asciiLower(this.freshWord());
   }
 
   /** "aruiz" or "anaruiz" built from names we already mapped. */
@@ -720,11 +731,11 @@ export class Surrogates {
   domain(host: string, around?: Lang): string {
     const h = host.toLowerCase().replace(/\.$/, '');
     if (this.opts.isAllowedHost(h)) return host;
-    const { prefix, reg } = splitHost(h);
     // A host the mapping already holds, from this call or an earlier turn, keeps that fake however it is written, and
     // so does a registrable part it holds: one host, one fake, whichever of `domain` and `wholeHost` drew it.
     const own = this.ownHost(h);
     if (own) return own;
+    const { prefix, reg } = splitHost(h);
     const lang = hostLanguage(h) ?? this.around(around);
     let fakeReg = this.ownHost(reg);
     if (!fakeReg) {
@@ -1436,8 +1447,9 @@ export class Surrogates {
    * one that kept `x.co`, now known) is written with plain dots, so the leak
    * check finds it and withholds the text, however the link escaped them.
    */
-  private writtenDots(written: string, host: string): string {
-    if (this.holdsHeld(host)) return host;
+  private writtenDots(written: string, host: string, escapeHyphens = false): string {
+    if (!written.includes('%') || this.holdsHeld(host)) return host;
+    if (escapeHyphens) host = host.replaceAll('-', /%2[Dd]/.exec(written)?.[0] ?? '-');
     const seps = written.match(/\.|%2[Ee]/g) ?? [];
     const labels = host.split('.');
     return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l).join('');
@@ -1499,13 +1511,7 @@ export class Surrogates {
    * so the leak check finds that host and withholds the text.
    */
   private heldHost(written: string, host: string, lang: Lang): string {
-    const fake = this.domain(host, lang);
-    if (this.holdsHeld(fake)) return fake;
-    const seps = written.match(/\.|%2[Ee]/g) ?? [];
-    const hyphen = /%2[Dd]/.exec(written)?.[0] ?? '-';
-    const labels = fake.split('.');
-    // The dot before label `i` is the `labels.length - i`-th from the right.
-    return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l.replaceAll('-', hyphen)).join('');
+    return this.writtenDots(written, this.domain(host, lang), true);
   }
 
   /**
@@ -1758,8 +1764,12 @@ export class Surrogates {
    */
   id(raw: string, orig: string = raw, reject: (fake: string) => boolean = () => false): string {
     return this.claimDigits('id', orig, (n) => this.memoized(`id|${raw.toLowerCase()}`, n, () => {
-      let fake = this.digitsLike(raw, false);
-      for (let i = 1; i < ID_ATTEMPTS && reject(fake); i++) fake = this.digitsLike(raw, false);
+      const expiry = /^(?:0[1-9]|1[0-2])\/(?:\d{2}|\d{4})$/.test(raw);
+      const draw = (): string => expiry
+        ? String(this.rng.digits.range(1, 12)).padStart(2, '0') + '/' + this.digitsLike(raw.slice(3), false)
+        : this.digitsLike(raw, false);
+      let fake = draw();
+      for (let i = 1; i < ID_ATTEMPTS && reject(fake); i++) fake = draw();
       return fake;
     }));
   }
@@ -1832,11 +1842,18 @@ export class Surrogates {
           this.take(fake);
           break;
         case 'email':
+          this.rememberMailbox(real, fake);
           if (!this.memo.has(`email|${real.toLowerCase()}`)) this.memo.set(`email|${real.toLowerCase()}`, fake);
           break;
-        case 'url':
+        case 'url': {
+          // A mailbox can share its word only when the link preserves the mailbox slots.
+          const locals = (url: string): string[] => Array.from(decodeLink(url).text.matchAll(EMAIL_IN_LINK), (m) => m[1]!);
+          const before = locals(real);
+          const after = locals(fake);
+          after.forEach((word, i) => this.rememberMailbox(before.length === after.length ? before[i]! : '', word));
           if (!this.memo.has(`url|${real}`)) this.memo.set(`url|${real}`, fake);
           break;
+        }
         case 'phone': {
           const r = Surrogates.phoneParts(real);
           const f = Surrogates.phoneParts(fake);
