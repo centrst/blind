@@ -10,6 +10,7 @@ const documents = [
   'el número de confirmación es: |482|',
   'CVV: |482|',
   'Confirmation code: |413 875|',
+  'Confirmation code: |482.917|',
   'Expedidas a: |Livia Ambrales|.',
   'Emitida a nombre de |Iria de Valdoro|.',
   'Emitida a favor de |Mirella Umbrales|.',
@@ -546,6 +547,7 @@ it.each([
   ['DNI: 12345678Z', '.2027-03-19'],
   ['DNI: 12345678Z', '.19/03/2027'],
   ['NIF: 12345678Z', '-2026'],
+  ['NIF: 12345678Z', '/2026'],
   ['Ref: 192.0.2.1', ':8080'],
   ['Ref: 192.0.2.1', '/24'],
   ['Ref: 781459837', '.2027-03-19'],
@@ -578,4 +580,17 @@ it.each([['EMITIDA A', 'Y'], ['ISSUED TO', 'AND']])('C2: %s keeps two capitalise
   expect(result.texts).toEqual([`${label} [REDACTED_PERSON_1] ${join} [REDACTED_PERSON_2].`]);
   expect(result.leaks.ok).toBe(true);
   expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+});
+
+it.each(['192.0.2.1:8080', '192.0.2.1/24', '4512'])('C2: keeping %s leaves the adjacent date protected', (value) => {
+  const field = 'Ref: ' + value;
+  const texts = [field + '.2027-03-19', field, '2027-03-19'];
+  for (const keep of [[], ['id' as const]]) {
+    const result = blind(texts, { seed: '42', keep });
+    expect(result.texts[2]).not.toBe(texts[2]);
+    expect(result.texts[0]).toBe(result.texts[1] + '.' + result.texts[2]);
+    if (keep.length) expect(result.texts[1]).toBe(field);
+    expect(result.leaks.ok).toBe(true);
+    expect(result.texts.map((t) => unblind(t, result.mapping).text)).toEqual(texts);
+  }
 });
