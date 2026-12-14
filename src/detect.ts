@@ -1763,9 +1763,12 @@ function separateFields(text: string, span: Span, fields: Map<number, Span>): vo
     if (!field) continue;
     // A date joined to a serial can be inside a longer reference.
     if (field.kind === 'date' && field.end < span.end && /[/_-]/.test(text[field.end]!)) continue;
-    if (field.kind !== 'amount' && field.kind !== 'date' && !/[ :.]/.test(text[i]!)) continue;
+    // Compact phone-shaped digits can be an invoice serial. A spaced
+    // phone or a field running beyond the token is a separate value.
+    if (field.kind === 'phone' && /[/_-]/.test(text[i]!)
+      && field.end <= span.end && !/\s/.test(text.slice(field.start, field.end))) continue;
     span.end = i;
-    if ((first?.end ?? 0) < i) span.priority = PRIORITY.labelledReference;
+    span.priority = (first?.end ?? 0) < i ? PRIORITY.labelledReference : PRIORITY.labelledId;
     return;
   }
 }

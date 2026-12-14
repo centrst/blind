@@ -648,9 +648,15 @@ it.each(['Invoice: ', 'NIF: 12345678Z/', 'Ref: 192.0.2.1:8080.'])('C2: %s preser
   }
 });
 
-it.each(['–', '/', '+', '_', '-'])('C4: an amount after %s keeps its own scale beside a reference', (sep) => {
-  const texts = ['Order: 4512' + sep + '120000 EUR', 'Order: 4512', '120000 EUR'];
-  for (const keep of [[], ['amount' as const], ['id' as const]]) {
+it.each([
+  ...['–', '/', '+', '_', '-'].map((sep) => ['Order: 4512', sep, '120000 EUR'] as const),
+  ['Invoice: 2027-03-19', '/', '120000 EUR'],
+  ['Ref: QX-842', '–', '781 459 837'],
+  ['Ref: QX-842', '/', '781 459 837'],
+  ['Ref: QX-842', '·', '12345678Z'],
+] as const)('C4: adjacent fields keep their own replacements in %s%s%s', (first, sep, second) => {
+  const texts = [first + sep + second, first, second];
+  for (const keep of [[], ['amount' as const], ['id' as const], ['date' as const], ['phone' as const]]) {
     const result = blind(texts, { seed: '42', keep });
     expect(result.texts[0]).toBe(result.texts[1] + sep + result.texts[2]);
     expect(result.leaks.ok).toBe(true);

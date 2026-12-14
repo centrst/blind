@@ -731,11 +731,11 @@ export class Surrogates {
   domain(host: string, around?: Lang): string {
     const h = host.toLowerCase().replace(/\.$/, '');
     if (this.opts.isAllowedHost(h)) return host;
-    const { prefix, reg } = splitHost(h);
     // A host the mapping already holds, from this call or an earlier turn, keeps that fake however it is written, and
     // so does a registrable part it holds: one host, one fake, whichever of `domain` and `wholeHost` drew it.
     const own = this.ownHost(h);
     if (own) return own;
+    const { prefix, reg } = splitHost(h);
     const lang = hostLanguage(h) ?? this.around(around);
     let fakeReg = this.ownHost(reg);
     if (!fakeReg) {
@@ -1447,8 +1447,9 @@ export class Surrogates {
    * one that kept `x.co`, now known) is written with plain dots, so the leak
    * check finds it and withholds the text, however the link escaped them.
    */
-  private writtenDots(written: string, host: string): string {
-    if (this.holdsHeld(host)) return host;
+  private writtenDots(written: string, host: string, escapeHyphens = false): string {
+    if (!written.includes('%') || this.holdsHeld(host)) return host;
+    if (escapeHyphens) host = host.replaceAll('-', /%2[Dd]/.exec(written)?.[0] ?? '-');
     const seps = written.match(/\.|%2[Ee]/g) ?? [];
     const labels = host.split('.');
     return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l).join('');
@@ -1510,13 +1511,7 @@ export class Surrogates {
    * so the leak check finds that host and withholds the text.
    */
   private heldHost(written: string, host: string, lang: Lang): string {
-    const fake = this.domain(host, lang);
-    if (this.holdsHeld(fake)) return fake;
-    const seps = written.match(/\.|%2[Ee]/g) ?? [];
-    const hyphen = /%2[Dd]/.exec(written)?.[0] ?? '-';
-    const labels = fake.split('.');
-    // The dot before label `i` is the `labels.length - i`-th from the right.
-    return labels.map((l, i) => (i === 0 ? '' : (seps[seps.length - (labels.length - i)] ?? '.')) + l.replaceAll('-', hyphen)).join('');
+    return this.writtenDots(written, this.domain(host, lang), true);
   }
 
   /**
