@@ -1,2 +1,2 @@
 /** The package version, kept equal to package.json by a build check. */
-export const VERSION = '0.7.0';
+export const VERSION = '0.8.0';
