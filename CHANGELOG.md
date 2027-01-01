@@ -2,6 +2,12 @@
 
 All notable changes to this project are written down here. Changesets writes each version's entry from the notes in `.changeset`, grouped as major, minor and patch changes. The project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.8.0
+
+### Minor Changes
+
+- e3ef6a6: Mask document recipients, labelled locations, more Spanish addresses, confirmation codes, card security codes and expiries, and references repeated in filenames. Check slash and underscore separators in the leak report, so a reformatted known ID can now cause a leak warning. Keep unrelated mailbox words distinct from person fakes.
+
 ## 0.7.0
 
 ### Minor Changes
