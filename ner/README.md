@@ -2,12 +2,12 @@
 
 An optional multilingual NER detector for `@centrst/blind`. It finds people, organizations and places that the pattern detectors cannot, using GLiNER (`gliner_multi-v2.1`) on ONNX Runtime, in process. Inference is fully local. The only network use is the one-time model download, which is a separate command.
 
-Version `0.1.0` works with core `@centrst/blind` `0.7.x`. The core library stays at zero runtime dependencies. Maintainers publish this package separately, as [RELEASING.md](https://github.com/centrst/blind/blob/main/RELEASING.md#the-ner-package) describes.
+Version `0.1.0` works with core `@centrst/blind` `0.8.x`. The core library stays at zero runtime dependencies. Maintainers publish this package separately, as [RELEASING.md](https://github.com/centrst/blind/blob/main/RELEASING.md#the-ner-package) describes.
 
 ## Install
 
 ```sh
-npm install @centrst/blind@^0.7.0 @centrst/blind-ner@0.1.0
+npm install @centrst/blind@^0.8.0 @centrst/blind-ner@0.1.0
 npx blind-ner-download ./models/gliner_multi-v2.1   # 1.1 GB, pinned revision, SHA-256 checked, once
 ```
 

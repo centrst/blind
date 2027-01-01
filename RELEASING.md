@@ -120,7 +120,7 @@ Changesets ignores this package, so `pnpm changeset` notes are for the core only
 
 ### The core range
 
-`ner/package.json` names the core as a peer dependency with `workspace:^`. pnpm links the workspace copy and, when it packs, writes a caret range on the core's version in this tree: `^0.4.0` while the core is `0.4.0`. So each NER version names the core it was built and tested with, and nobody edits the range. The tarball is made with `pnpm pack`, never `npm pack`, which would ship the `workspace:` text. The publish job refuses a tarball whose peer range is not a plain version range.
+`ner/package.json` names the core as a peer dependency with `workspace:^`. pnpm links the workspace copy and, when it packs, writes a caret range on the core's version in this tree: `^0.8.0` while the core is `0.8.0`. So each NER version names the core it was built and tested with, and nobody edits the range. The tarball is made with `pnpm pack`, never `npm pack`, which would ship the `workspace:` text. The publish job refuses a tarball whose peer range is not a plain version range.
 
 That makes the order fixed: the core first. The workflow refuses an NER release, on either channel, while changesets are pending or while npm does not have the core version in `package.json`. Otherwise the NER tarball would name a core nobody can install, or would have been tested against core source that npm does not have.
 
