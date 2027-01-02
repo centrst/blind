@@ -120,7 +120,7 @@ Changesets ignores this package, so `pnpm changeset` notes are for the core only
 
 ### The core range
 
-`ner/package.json` names the core as a peer dependency with `workspace:^`. pnpm links the workspace copy and, when it packs, writes a caret range on the core's version in this tree: `^0.4.0` while the core is `0.4.0`. So each NER version names the core it was built and tested with, and nobody edits the range. The tarball is made with `pnpm pack`, never `npm pack`, which would ship the `workspace:` text. The publish job refuses a tarball whose peer range is not a plain version range.
+`ner/package.json` names the core as a peer dependency with `workspace:^`. pnpm links the workspace copy and, when it packs, writes a caret range on the core's version in this tree: `^0.8.0` while the core is `0.8.0`. So each NER version names the core it was built and tested with, and nobody edits the range. The tarball is made with `pnpm pack`, never `npm pack`, which would ship the `workspace:` text. The publish job refuses a tarball whose peer range is not a plain version range.
 
 That makes the order fixed: the core first. The workflow refuses an NER release, on either channel, while changesets are pending or while npm does not have the core version in `package.json`. Otherwise the NER tarball would name a core nobody can install, or would have been tested against core source that npm does not have.
 
@@ -134,18 +134,10 @@ Run `pnpm verify --full` on the commit, with the model present (`pnpm ner:downlo
 
 ### Once, before the first release
 
-1. npm shows a package's settings only once the package exists, so the first version is a placeholder a maintainer publishes by hand with 2FA. The core's was `0.0.0-stage`, described as `Temporary package placeholder for staged publishing`. Do the same for `@centrst/blind-ner`, from an empty folder outside the repository, never inside `ner/`, where `npm publish` would ship the real package with its `workspace:` peer range:
+1. Check `npm view @centrst/blind-ner versions dist-tags --json` and `npm stage list @centrst/blind-ner`. The package name is already registered. [npm creates the public `0.0.0-stage` placeholder](https://docs.npmjs.com/staged-publishing/) when a new package is first staged. It contains no detector. npm rejects attempts to publish that version directly.
 
-   ```sh
-   mkdir /tmp/blind-ner-placeholder && cd /tmp/blind-ner-placeholder
-   cat > package.json <<'JSON'
-   { "name": "@centrst/blind-ner", "version": "0.0.0-stage",
-     "description": "Temporary package placeholder for staged publishing", "license": "MIT" }
-   JSON
-   npm publish --access public --tag latest
-   ```
+   The initial setup used an empty manifest outside the repository. Never approve the `0.0.1-bootstrap.0` setup draft. If it is still listed, check its name and version with `npm stage view <stage-id>`. Use `npm stage download <stage-id>` to verify the tarball contains only the setup manifest, then discard only that draft with `npm stage reject <stage-id>` and 2FA. Stage the actual package through the release workflow on verified `main`.
 
-   The placeholder has no code and no dependencies. npm 11 refuses to publish a prerelease version such as `0.0.0-stage` without `--tag`, so the command names `latest`.
 2. In that package's npm settings, add a GitHub Actions trusted publisher with organization `centrst`, repository `blind`, workflow filename `release.yml` and environment `release`, with **Allow `npm publish`** and **Allow `npm dist-tag`** unchecked, as for the core. After the first workflow publish, select **Require two-factor authentication and disallow tokens**.
 3. Prepare the release PR as above, with a version heading in `ner/CHANGELOG.md` and the compatible core range in `ner/README.md`. Benchmark notes identify the repository build used for each measurement; keep their historical versions and dates when preparing a release.
 
